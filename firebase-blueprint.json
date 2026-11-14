@@ -1,0 +1,97 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "User profile, configuration and usage metrics",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "username": { "type": "string" },
+        "email": { "type": "string" },
+        "bio": { "type": "string" },
+        "avatarColor": { "type": "string" },
+        "theme": { "type": "string" },
+        "aiModel": { "type": "string" },
+        "voiceSpeed": { "type": "number" },
+        "voicePitch": { "type": "number" },
+        "secretQuestion": { "type": "string" },
+        "secretAnswer": { "type": "string" },
+        "loginVerification": { "type": "boolean" },
+        "backgroundSandbox": { "type": "boolean" },
+        "commandsCount": { "type": "integer" },
+        "daysActive": { "type": "integer" },
+        "hoursSaved": { "type": "integer" },
+        "dailyCommands": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "email", "createdAt", "updatedAt"]
+    },
+    "UserNote": {
+      "title": "UserNote",
+      "description": "User notes created manually or by SWIFT assistant",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "content": { "type": "string" },
+        "category": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "content", "createdAt", "updatedAt"]
+    },
+    "ActivityLog": {
+      "title": "ActivityLog",
+      "description": "Real-time activity log entry for assistant operations",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "category": { "type": "string" },
+        "status": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "category", "status", "createdAt"]
+    },
+    "QuickAction": {
+      "title": "QuickAction",
+      "description": "Quick action or shortcut configured by the user",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "subtitle": { "type": "string" },
+        "icon": { "type": "string" },
+        "actionType": { "type": "string" },
+        "command": { "type": "string" },
+        "enabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "actionType", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "UserProfile",
+      "description": "User settings, preferences and metrics"
+    },
+    "/users/{userId}/notes/{noteId}": {
+      "schema": "UserNote",
+      "description": "Notes collection owned by user"
+    },
+    "/users/{userId}/logs/{logId}": {
+      "schema": "ActivityLog",
+      "description": "Audit and operational activity logs"
+    },
+    "/users/{userId}/quickActions/{actionId}": {
+      "schema": "QuickAction",
+      "description": "Customizable shortcuts and actions"
+    }
+  }
+}

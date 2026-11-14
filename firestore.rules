@@ -1,0 +1,140 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.name is string && data.name.size() > 0 && data.name.size() <= 100 &&
+             data.email is string && data.email.size() > 0 && data.email.size() <= 200 &&
+             (!('username' in data) || (data.username is string && data.username.size() <= 100)) &&
+             (!('bio' in data) || (data.bio is string && data.bio.size() <= 500)) &&
+             (!('avatarColor' in data) || (data.avatarColor is string && data.avatarColor.size() <= 30)) &&
+             (!('theme' in data) || (data.theme is string && data.theme.size() <= 20)) &&
+             (!('aiModel' in data) || (data.aiModel is string && data.aiModel.size() <= 50)) &&
+             (!('voiceSpeed' in data) || (data.voiceSpeed is number)) &&
+             (!('voicePitch' in data) || (data.voicePitch is number)) &&
+             (!('secretQuestion' in data) || (data.secretQuestion is string && data.secretQuestion.size() <= 200)) &&
+             (!('secretAnswer' in data) || (data.secretAnswer is string && data.secretAnswer.size() <= 200)) &&
+             (!('loginVerification' in data) || (data.loginVerification is bool)) &&
+             (!('backgroundSandbox' in data) || (data.backgroundSandbox is bool)) &&
+             (!('commandsCount' in data) || (data.commandsCount is int)) &&
+             (!('daysActive' in data) || (data.daysActive is int)) &&
+             (!('hoursSaved' in data) || (data.hoursSaved is int)) &&
+             (!('dailyCommands' in data) || (data.dailyCommands is int));
+    }
+
+    function isValidUserNote(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.title is string && data.title.size() > 0 && data.title.size() <= 200 &&
+             data.content is string && data.content.size() <= 10000 &&
+             (!('category' in data) || (data.category is string && data.category.size() <= 50));
+    }
+
+    function isValidActivityLog(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.title is string && data.title.size() > 0 && data.title.size() <= 200 &&
+             (!('description' in data) || (data.description is string && data.description.size() <= 1000)) &&
+             data.category is string && data.category.size() <= 50 &&
+             data.status is string && data.status.size() <= 50;
+    }
+
+    function isValidQuickAction(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.title is string && data.title.size() > 0 && data.title.size() <= 100 &&
+             (!('subtitle' in data) || (data.subtitle is string && data.subtitle.size() <= 200)) &&
+             (!('icon' in data) || (data.icon is string && data.icon.size() <= 50)) &&
+             data.actionType is string && data.actionType.size() <= 50 &&
+             (!('command' in data) || (data.command is string && data.command.size() <= 500)) &&
+             (!('enabled' in data) || (data.enabled is bool));
+    }
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && request.auth.uid == userId;
+
+      allow create: if isSignedIn() && request.auth.uid == userId &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidUserProfile(incoming());
+
+      allow update: if isSignedIn() && request.auth.uid == userId &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidUserProfile(incoming());
+
+      allow delete: if isSignedIn() && request.auth.uid == userId;
+
+      match /notes/{noteId} {
+        allow get, list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() && request.auth.uid == userId &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidUserNote(incoming());
+
+        allow update: if isSignedIn() && request.auth.uid == userId &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidUserNote(incoming());
+
+        allow delete: if isSignedIn() && request.auth.uid == userId;
+      }
+
+      match /logs/{logId} {
+        allow get, list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() && request.auth.uid == userId &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         isValidActivityLog(incoming());
+
+        allow update: if isSignedIn() && request.auth.uid == userId &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidActivityLog(incoming());
+
+        allow delete: if isSignedIn() && request.auth.uid == userId;
+      }
+
+      match /quickActions/{actionId} {
+        allow get, list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() && request.auth.uid == userId &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         isValidQuickAction(incoming());
+
+        allow update: if isSignedIn() && request.auth.uid == userId &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidQuickAction(incoming());
+
+        allow delete: if isSignedIn() && request.auth.uid == userId;
+      }
+    }
+  }
+}

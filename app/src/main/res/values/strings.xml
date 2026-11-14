@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">SWIFT</string>
+    <string name="accessibility_service_description">Enables SWIFT to interact with applications, automate tasks, read screen elements, and execute gestures on your command.</string>
+    <string name="tile_label">SWIFT</string>
+</resources>

@@ -1,0 +1,6 @@
+{
+  "name": "SWIFT",
+  "description": "Smarter. Faster. Always with you. Universal voice-controlled AI assistant.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
