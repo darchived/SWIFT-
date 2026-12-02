@@ -24,8 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Email
-import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -60,7 +59,10 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.auth.AuthFlowOutcome
+import com.example.data.security.SecureScreenGuard
+import com.example.data.security.SwiftRuntimeIntegrity
 import com.example.ui.SwiftMainViewModel
+import com.example.ui.components.clearGoogleCredentialState
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -69,20 +71,14 @@ fun AccountPrivacySecurityScreen(
     viewModel: SwiftMainViewModel,
     onBack: () -> Unit
 ) {
+    SecureScreenGuard(enabled = true)
+
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val privacy by viewModel.privacySettings.collectAsState()
     val profile by viewModel.swiftProfile.collectAsState()
-
-    var showChangePwdDialog by remember { mutableStateOf(false) }
-    var currPwd by remember { mutableStateOf("") }
-    var newPwd by remember { mutableStateOf("") }
-    var confirmPwd by remember { mutableStateOf("") }
-    var pwdFeedback by remember { mutableStateOf<String?>(null) }
-
-    var showChangeEmailDialog by remember { mutableStateOf(false) }
-    var newEmailInput by remember { mutableStateOf("") }
-    var emailFeedback by remember { mutableStateOf<String?>(null) }
+    val credentialManager = remember { androidx.credentials.CredentialManager.create(context) }
+    val securityPosture = remember(context) { SwiftRuntimeIntegrity.inspect(context) }
 
     var showDeleteDialog by remember { mutableStateOf(false) }
     var deleteConfirmText by remember { mutableStateOf("") }
@@ -175,23 +171,94 @@ fun AccountPrivacySecurityScreen(
             Text("Account Security", fontWeight = FontWeight.Bold, fontSize = 14.sp)
             Spacer(modifier = Modifier.height(10.dp))
 
-            OutlinedButton(
-                onClick = { currPwd = ""; newPwd = ""; confirmPwd = ""; pwdFeedback = null; showChangePwdDialog = true },
-                modifier = Modifier.fillMaxWidth().height(48.dp)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MaterialTheme.colorScheme.surface)
+                    .border(BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant), RoundedCornerShape(14.dp))
+                    .padding(14.dp)
             ) {
-                Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Change Password")
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Icon(
+                        imageVector = Icons.Default.VerifiedUser,
+                        contentDescription = "Google Verified Identity",
+                        tint = Color(0xFF22C55E),
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Google Sign-In Protected",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.sp,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = profile?.email?.takeIf { it.isNotBlank() }?.let { "Verified email: $it" }
+                                ?: "Authenticated via Firebase Auth & Credential Manager",
+                            fontSize = 11.sp,
+                            color = Color.Gray
+                        )
+                    }
+                }
             }
-            Spacer(modifier = Modifier.height(8.dp))
 
-            OutlinedButton(
-                onClick = { newEmailInput = profile?.email.orEmpty(); emailFeedback = null; showChangeEmailDialog = true },
-                modifier = Modifier.fillMaxWidth().height(48.dp)
+            Spacer(modifier = Modifier.height(12.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MaterialTheme.colorScheme.surface)
+                    .border(BorderStroke(1.dp, Color(0xFF22C55E).copy(alpha = 0.45f)), RoundedCornerShape(14.dp))
+                    .padding(14.dp)
+                    .testTag("device_security_posture_card")
             ) {
-                Icon(Icons.Default.Email, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Change Verified Email")
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Device & Database Hardening",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.5.sp,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            securityPosture.summaryScoreLabel,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF22C55E)
+                        )
+                    }
+                    SecurityCheckLine(
+                        "Encrypted Key Vault (AES-256-GCM)",
+                        securityPosture.encryptedKeyVaultActive
+                    )
+                    SecurityCheckLine(
+                        "Cloud Auto-Backup Disabled (Anti-Extract)",
+                        securityPosture.backupDisabled
+                    )
+                    SecurityCheckLine(
+                        "HTTPS-Only Network Security Config",
+                        securityPosture.cleartextBlocked
+                    )
+                    SecurityCheckLine(
+                        "Screen Capture Shield (FLAG_SECURE Active)",
+                        true
+                    )
+                    SecurityCheckLine(
+                        if (securityPosture.releaseHardeningActive) "R8 Obfuscation Active" else "Release R8 Ready (Debug Build)",
+                        securityPosture.releaseHardeningActive
+                    )
+                    Text(
+                        "Signing SHA-256: ${securityPosture.apkSigningDigestPrefix} · Firestore UID-Scoped Rules",
+                        fontSize = 10.sp,
+                        color = Color.Gray
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(20.dp))
@@ -228,73 +295,16 @@ fun AccountPrivacySecurityScreen(
         }
     }
 
-    if (showChangePwdDialog) {
-        AlertDialog(
-            onDismissRequest = { showChangePwdDialog = false },
-            title = { Text("Change Password") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = currPwd, onValueChange = { currPwd = it }, label = { Text("Current Password") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
-                    OutlinedTextField(value = newPwd, onValueChange = { newPwd = it }, label = { Text("New Password") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
-                    OutlinedTextField(value = confirmPwd, onValueChange = { confirmPwd = it }, label = { Text("Confirm New Password") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
-                    if (pwdFeedback != null) Text(pwdFeedback.orEmpty(), color = Color(0xFFEF4444), fontSize = 12.sp)
-                }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    scope.launch {
-                        when (val res = viewModel.authManager.changePassword(currPwd, newPwd, confirmPwd)) {
-                            is AuthFlowOutcome.MessageSuccess -> {
-                                showChangePwdDialog = false
-                                viewModel.showNotification(res.message)
-                            }
-                            is AuthFlowOutcome.Error -> pwdFeedback = res.message
-                            else -> Unit
-                        }
-                    }
-                }) { Text("Update") }
-            },
-            dismissButton = { TextButton(onClick = { showChangePwdDialog = false }) { Text("Cancel") } }
-        )
-    }
-
-    if (showChangeEmailDialog) {
-        AlertDialog(
-            onDismissRequest = { showChangeEmailDialog = false },
-            title = { Text("Change Account Email") },
-            text = {
-                Column {
-                    Text("A real OTP verification code will be sent to your new email address before changing it.", fontSize = 12.sp, color = Color.Gray)
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedTextField(value = newEmailInput, onValueChange = { newEmailInput = it }, label = { Text("New Email Address") }, singleLine = true)
-                    if (emailFeedback != null) Text(emailFeedback.orEmpty(), color = Color(0xFFEF4444), fontSize = 12.sp)
-                }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    scope.launch {
-                        when (val res = viewModel.authManager.requestEmailChange(newEmailInput)) {
-                            is AuthFlowOutcome.NeedsOtpVerification -> {
-                                showChangeEmailDialog = false
-                                viewModel.handleAuthFlowOutcome(res)
-                            }
-                            is AuthFlowOutcome.Error -> emailFeedback = res.message
-                            else -> Unit
-                        }
-                    }
-                }) { Text("Send Code") }
-            },
-            dismissButton = { TextButton(onClick = { showChangeEmailDialog = false }) { Text("Cancel") } }
-        )
-    }
-
     if (showDeleteDialog) {
         AlertDialog(
             onDismissRequest = { if (!isDeleting) showDeleteDialog = false },
             title = { Text("Delete Account Permanently", color = Color(0xFFEF4444), fontWeight = FontWeight.Bold) },
             text = {
                 Column {
-                    Text("This permanently erases your Supabase Auth user, profile, stats, conversations, memories, connected accounts, avatars, and local cache. Type DELETE to confirm.", fontSize = 12.sp)
+                    Text(
+                        "This permanently erases your Firebase Auth user, Cloud Firestore profile, @username claim, stats, conversations, memories, connected accounts, avatars, and local cache. Type DELETE to confirm.",
+                        fontSize = 12.sp
+                    )
                     Spacer(modifier = Modifier.height(10.dp))
                     OutlinedTextField(
                         value = deleteConfirmText,
@@ -315,10 +325,12 @@ fun AccountPrivacySecurityScreen(
                         scope.launch {
                             when (val res = viewModel.authManager.permanentlyDeleteAccount()) {
                                 is AuthFlowOutcome.MessageSuccess -> {
-                                    isDeleting = false
-                                    showDeleteDialog = false
-                                    viewModel.completeAccountDeletionCleanup()
-                                    viewModel.showNotification(res.message)
+                                    clearGoogleCredentialState(credentialManager, scope) {
+                                        isDeleting = false
+                                        showDeleteDialog = false
+                                        viewModel.completeAccountDeletionCleanup()
+                                        viewModel.showNotification(res.message)
+                                    }
                                 }
                                 is AuthFlowOutcome.Error -> {
                                     isDeleting = false
@@ -359,5 +371,26 @@ private fun PrivacyToggleRow(
             Spacer(modifier = Modifier.width(8.dp))
             Switch(checked = checked, onCheckedChange = onCheckedChange)
         }
+    }
+}
+
+@Composable
+private fun SecurityCheckLine(label: String, passed: Boolean) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            fontSize = 11.5.sp,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Text(
+            text = if (passed) "ACTIVE" else "DEBUG BUILD",
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            color = if (passed) Color(0xFF22C55E) else Color(0xFFF59E0B)
+        )
     }
 }

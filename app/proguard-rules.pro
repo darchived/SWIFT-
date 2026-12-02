@@ -1,21 +1,34 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# SWIFT R8 / ProGuard Obfuscation & Anti-Decompile Rules
+-repackageclasses 'o'
+-allowaccessmodification
+-optimizationpasses 5
+-overloadaggressively
+-renamesourcefileattribute SourceFile
+-keepattributes Signature,*Annotation*,InnerClasses,EnclosingMethod
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# Strip debug/info/verbose logging calls in release builds
+-assumenosideeffects class android.util.Log {
+    public static boolean isLoggable(java.lang.String, int);
+    public static int v(...);
+    public static int d(...);
+    public static int i(...);
+    public static int w(...);
+}
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Keep Room entities, DAOs, and Database implementations
+-keep class * extends androidx.room.RoomDatabase { *; }
+-keep @androidx.room.Entity class * { *; }
+-keep @androidx.room.Dao class * { *; }
+-dontwarn androidx.room.**
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Keep Security Crypto / Tink primitives
+-keep class androidx.security.crypto.** { *; }
+-keep class com.google.crypto.tink.** { *; }
+-dontwarn com.google.crypto.tink.**
+
+# Keep Firebase, Firestore, Auth, App Check & AI Logic models
+-keepclassmembers class com.example.data.model.** { *; }
+-keepattributes *Annotation*,Signature
+-dontwarn com.google.firebase.**
+-dontwarn okhttp3.**
+-dontwarn okio.**

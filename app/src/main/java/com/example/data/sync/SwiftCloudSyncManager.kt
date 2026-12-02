@@ -22,19 +22,31 @@ import com.example.data.model.SwiftUserProfile
 import com.example.data.model.SwiftVoicePreferences
 import com.example.data.model.SyncStateSnapshot
 import com.example.data.profile.SwiftAvatarManager
-import com.example.data.supabase.ApiOutcome
-import com.example.data.supabase.SupabaseApiClient
+import com.example.util.OkHttpSwiftTransport
+import com.example.util.OperationType
 import com.example.util.SwiftNetworkMonitor
+import com.example.util.handleFirestoreError
+import com.google.firebase.Timestamp
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.SetOptions
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import org.json.JSONArray
+import kotlinx.coroutines.tasks.await
 import org.json.JSONObject
+import java.util.Date
 import java.util.concurrent.TimeUnit
 
+private class DuplicateUsernameException(val username: String) : Exception("Username @$username is already taken.")
+
 /**
- * Coordinates offline-first Room persistence with Supabase Postgres + Storage sync.
- * Ensures zero cross-user data leakage, honest sync status reporting, and offline queue replay.
+ * Coordinates offline-first Room persistence with Cloud Firestore sync.
+ * Strictly auth-gated, preserves cross-user isolation, tracks pending offline queue items,
+ * and ensures atomic username changes with 30-day cooldown + stats reset.
  */
 class SwiftCloudSyncManager(
     private val context: Context,
@@ -46,7 +58,12 @@ class SwiftCloudSyncManager(
 ) {
     companion object {
         val THIRTY_DAYS_MS = TimeUnit.DAYS.toMillis(30)
+        private val _globalSyncState = MutableStateFlow(SyncStateSnapshot())
+        val activeSyncState: StateFlow<SyncStateSnapshot> = _globalSyncState.asStateFlow()
     }
+
+    private val firestore: FirebaseFirestore
+        get() = authManager.firestore
 
     private val _profile = MutableStateFlow<SwiftUserProfile?>(null)
     val profile: StateFlow<SwiftUserProfile?> = _profile.asStateFlow()
@@ -63,11 +80,18 @@ class SwiftCloudSyncManager(
     private val _syncState = MutableStateFlow(SyncStateSnapshot())
     val syncState: StateFlow<SyncStateSnapshot> = _syncState.asStateFlow()
 
+    private fun setSyncState(snapshot: SyncStateSnapshot) {
+        _syncState.value = snapshot
+        _globalSyncState.value = snapshot
+    }
+
     private val _localAvatarFileVersion = MutableStateFlow(0L)
     val localAvatarFileVersion: StateFlow<Long> = _localAvatarFileVersion.asStateFlow()
 
     private val _themeMode = MutableStateFlow("dark")
     val themeMode: StateFlow<String> = _themeMode.asStateFlow()
+
+    private fun activeUidOrNull(): String? = authManager.getActiveSession()?.userId
 
     suspend fun bindUserAndLoadLocal(userId: String, isolateOtherUsers: Boolean = true) {
         if (isolateOtherUsers) {
@@ -105,7 +129,7 @@ class SwiftCloudSyncManager(
                 saveLongTermMemory = cachedPrefs.privacySaveMemory,
                 allowDiagnostics = cachedPrefs.privacyAllowDiagnostics
             )
-            _voicePrefs.value = SwiftVoicePreferences(
+            val loadedVoice = SwiftVoicePreferences(
                 provider = cachedPrefs.voiceProvider,
                 voiceId = cachedPrefs.voiceId,
                 voiceName = cachedPrefs.voiceName,
@@ -118,6 +142,8 @@ class SwiftCloudSyncManager(
                 accentLabel = cachedPrefs.voiceAccent,
                 elevenLabsVoiceId = cachedPrefs.elevenLabsVoiceId
             )
+            _voicePrefs.value = loadedVoice
+            com.example.util.SwiftVoicePrefsStore.save(context, loadedVoice)
         }
 
         val cachedStats = roomDb.accountDao().getStats(userId)
@@ -143,7 +169,7 @@ class SwiftCloudSyncManager(
         _privacy.value = SwiftPrivacySettings()
         _voicePrefs.value = SwiftVoicePreferences()
         _stats.value = SwiftAccountStats()
-        _syncState.value = SyncStateSnapshot(status = CloudSyncStatus.WAITING_FOR_CONNECTION)
+        setSyncState(SyncStateSnapshot(status = CloudSyncStatus.WAITING_FOR_CONNECTION))
     }
 
     suspend fun refreshSyncSnapshot(userId: String, overrideStatus: CloudSyncStatus? = null, error: String? = null) {
@@ -157,18 +183,25 @@ class SwiftCloudSyncManager(
             pending > 0 -> CloudSyncStatus.OFFLINE_CHANGES_PENDING
             else -> CloudSyncStatus.SYNCED
         }
-        _syncState.value = _syncState.value.copy(
-            status = computedStatus,
-            pendingCount = pending,
-            errorMessage = error,
-            activeUserId = userId
+        setSyncState(
+            _syncState.value.copy(
+                status = computedStatus,
+                pendingCount = pending,
+                errorMessage = error,
+                activeUserId = userId
+            )
         )
     }
 
     suspend fun syncFullNow(userId: String): Result<Unit> {
         if (!authManager.isBackendConfigured()) {
-            refreshSyncSnapshot(userId, CloudSyncStatus.NOT_CONFIGURED, "Supabase backend URL/key not configured.")
-            return Result.failure(IllegalStateException("Supabase is not configured."))
+            refreshSyncSnapshot(userId, CloudSyncStatus.NOT_CONFIGURED, "Firebase configuration missing.")
+            return Result.failure(IllegalStateException("Firebase is not configured."))
+        }
+        val currentSession = authManager.getActiveSession()
+        if (currentSession == null || currentSession.userId != userId) {
+            refreshSyncSnapshot(userId, CloudSyncStatus.BACKUP_FAILED, "Sign in with Google to sync.")
+            return Result.failure(IllegalStateException("Authentication required."))
         }
         if (!isOnlineProvider()) {
             val pending = roomDb.syncQueueDao().getPendingCount(userId)
@@ -179,204 +212,384 @@ class SwiftCloudSyncManager(
             )
             return Result.failure(IllegalStateException("Waiting for internet connection."))
         }
-        val token = authManager.ensureValidAccessToken()
-        if (token == null) {
-            refreshSyncSnapshot(userId, CloudSyncStatus.BACKUP_FAILED, "Authentication session expired.")
-            return Result.failure(IllegalStateException("Session expired. Sign in again."))
-        }
 
-        _syncState.value = _syncState.value.copy(status = CloudSyncStatus.SYNCING, errorMessage = null, activeUserId = userId)
+        setSyncState(_syncState.value.copy(status = CloudSyncStatus.SYNCING, errorMessage = null, activeUserId = userId))
 
         // 1. Flush outbound offline queue first so local edits are not overwritten
-        val queueError = flushPendingQueueLocked(userId, token)
+        val queueError = flushPendingQueueLocked(userId)
         if (queueError != null) {
-            refreshSyncSnapshot(userId, CloudSyncStatus.BACKUP_FAILED, queueError)
+            refreshSyncSnapshot(userId, CloudSyncStatus.OFFLINE_CHANGES_PENDING, queueError)
             return Result.failure(IllegalStateException(queueError))
         }
 
-        val api = authManager.apiClient
-        // 2. Pull profile
-        when (val pRes = api.fetchProfile(token, userId)) {
-            is ApiOutcome.Success -> pRes.data?.let { remoteProf ->
+        // 2. Pull user root document (profile, preferences, stats, avatar thumbnail)
+        val userRef = firestore.collection("users").document(userId)
+        try {
+            val userSnap = userRef.get().await()
+            if (userSnap.exists()) {
+                val remoteProf = authManager.snapshotToSwiftProfile(userSnap, authManager.firebaseAuth.currentUser)
                 roomDb.accountDao().upsertProfile(toEntity(remoteProf))
                 _profile.value = remoteProf
-                if (remoteProf.avatarType == "custom" && !remoteProf.avatarUrl.isNullOrBlank()) {
-                    val dl = api.downloadAvatarBytes(token, remoteProf.avatarUrl)
-                    if (dl is ApiOutcome.Success && dl.data.isNotEmpty()) {
-                        SwiftAvatarManager.saveLocalAvatarBytes(context, userId, dl.data)
-                        _localAvatarFileVersion.value = System.currentTimeMillis()
+                authManager.cacheProfileIdentity(remoteProf.username, remoteProf.displayName)
+
+                val thumbB64 = userSnap.getString("avatarDataBase64")
+                if (remoteProf.avatarType == "custom" && !thumbB64.isNullOrBlank()) {
+                    val localFile = SwiftAvatarManager.getLocalAvatarFile(context, userId)
+                    if (!localFile.exists()) {
+                        SwiftAvatarManager.decodeBase64Bytes(thumbB64)?.let { bytes ->
+                            SwiftAvatarManager.saveLocalAvatarBytes(context, userId, bytes)
+                            _localAvatarFileVersion.value = System.currentTimeMillis()
+                        }
                     }
                 }
-            }
-            is ApiOutcome.Failure -> {
-                refreshSyncSnapshot(userId, CloudSyncStatus.BACKUP_FAILED, pRes.message)
-                return Result.failure(IllegalStateException(pRes.message))
-            }
-        }
 
-        // 3. Pull preferences
-        when (val prefRes = api.fetchPreferences(token, userId)) {
-            is ApiOutcome.Success -> prefRes.data?.let { (theme, priv, voice) ->
+                val remoteFloatingJson = userSnap.getString("floatingConfigJson")
+                val remoteFloatingIconB64 = userSnap.getString("floatingIconBase64")
+                if (!remoteFloatingIconB64.isNullOrBlank()) {
+                    com.example.system.SwiftFloatingPreferences.restoreCustomIconFromBase64IfMissing(
+                        context,
+                        remoteFloatingIconB64
+                    )
+                }
+                if (!remoteFloatingJson.isNullOrBlank()) {
+                    var parsedFloating = com.example.system.SwiftFloatingPreferences.fromJsonString(remoteFloatingJson)
+                    if (parsedFloating.iconMode == "CUSTOM_IMAGE") {
+                        val iconFile = com.example.system.SwiftFloatingPreferences.getCustomIconFile(context)
+                        if (iconFile.exists()) {
+                            parsedFloating = parsedFloating.copy(customImageUri = iconFile.absolutePath)
+                        }
+                    }
+                    com.example.system.SwiftFloatingPreferences.saveSettings(context, parsedFloating)
+                }
+
+                val theme = userSnap.getString("theme") ?: "dark"
+                val reduced = userSnap.getBoolean("reducedMotion") ?: false
+                val priv = SwiftPrivacySettings(
+                    profileVisibility = userSnap.getString("privacyProfileVisibility") ?: "private",
+                    showStats = userSnap.getBoolean("privacyShowStats") ?: true,
+                    showBio = userSnap.getBoolean("privacyShowBio") ?: true,
+                    chatHistoryCloudSync = userSnap.getBoolean("privacyChatHistoryCloudSync") ?: true,
+                    saveLongTermMemory = userSnap.getBoolean("privacySaveMemory") ?: true,
+                    allowDiagnostics = userSnap.getBoolean("privacyAllowDiagnostics") ?: false
+                )
+                val voice = SwiftVoicePreferences(
+                    provider = userSnap.getString("voiceProvider") ?: "android_tts",
+                    voiceId = userSnap.getString("voiceId") ?: "default_male",
+                    voiceName = userSnap.getString("voiceName") ?: "Deep Masculine Default",
+                    gender = userSnap.getString("voiceGender") ?: "male",
+                    style = userSnap.getString("voiceStyle") ?: "Natural",
+                    speed = (userSnap.getDouble("voiceSpeed") ?: 1.0).toFloat(),
+                    pitch = (userSnap.getDouble("voicePitch") ?: 0.58).toFloat(),
+                    volume = (userSnap.getDouble("voiceVolume") ?: 1.0).toFloat(),
+                    languageCode = userSnap.getString("voiceLanguage") ?: "en-US",
+                    accentLabel = userSnap.getString("voiceAccent") ?: "US English",
+                    elevenLabsVoiceId = userSnap.getString("elevenLabsVoiceId") ?: "pNInz6obpgDQGcFmaJgB"
+                )
                 _themeMode.value = theme
                 _privacy.value = priv
                 _voicePrefs.value = voice
-                savePreferencesToRoom(userId, theme, false, priv, voice)
-            }
-            is ApiOutcome.Failure -> Unit
-        }
+                com.example.util.SwiftVoicePrefsStore.save(context, voice)
+                savePreferencesToRoom(userId, theme, reduced, priv, voice)
 
-        // 4. Pull stats
-        when (val statsRes = api.fetchStats(token, userId)) {
-            is ApiOutcome.Success -> statsRes.data?.let { remoteStats ->
+                val remoteStats = SwiftAccountStats(
+                    commandsCount = userSnap.getLong("commandsCount") ?: 0L,
+                    conversationCount = userSnap.getLong("conversationCount") ?: 0L,
+                    messageCount = userSnap.getLong("messageCount") ?: 0L,
+                    activityCount = userSnap.getLong("activityCount") ?: 0L,
+                    daysActive = userSnap.getLong("daysActive") ?: 0L,
+                    hoursSaved = userSnap.getDouble("hoursSaved") ?: 0.0,
+                    dailyCommands = userSnap.getLong("dailyCommands") ?: 0L,
+                    statsResetAt = (userSnap.get("statsResetAt") as? Timestamp)?.toDate()?.time
+                )
                 _stats.value = remoteStats
                 roomDb.accountDao().upsertStats(toEntity(userId, remoteStats))
             }
-            is ApiOutcome.Failure -> Unit
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, userRef.path)
+            refreshSyncSnapshot(userId, CloudSyncStatus.BACKUP_FAILED, e.message ?: "Firestore pull failed")
+            return Result.failure(e)
         }
 
-        // 5. Pull cloud chat threads & messages if cloud chat sync enabled
+        // 3. Pull cloud chat threads & messages if cloud chat sync enabled
         if (_privacy.value.chatHistoryCloudSync) {
-            pullAndMergeChats(userId, token)
+            pullAndMergeChats(userId)
         }
 
-        // 6. Pull long-term memories if memory persistence is enabled
+        // 4. Pull long-term memories if memory persistence is enabled
         if (_privacy.value.saveLongTermMemory) {
-            pullAndMergeMemories(userId, token)
+            pullAndMergeMemories(userId)
         }
 
         val pendingLeft = roomDb.syncQueueDao().getPendingCount(userId)
-        _syncState.value = SyncStateSnapshot(
-            status = if (pendingLeft == 0) CloudSyncStatus.SYNCED else CloudSyncStatus.OFFLINE_CHANGES_PENDING,
-            lastSyncedAt = System.currentTimeMillis(),
-            pendingCount = pendingLeft,
-            errorMessage = null,
-            activeUserId = userId
+        setSyncState(
+            SyncStateSnapshot(
+                status = if (pendingLeft == 0) CloudSyncStatus.SYNCED else CloudSyncStatus.OFFLINE_CHANGES_PENDING,
+                lastSyncedAt = System.currentTimeMillis(),
+                pendingCount = pendingLeft,
+                errorMessage = null,
+                activeUserId = userId
+            )
         )
         return Result.success(Unit)
     }
 
-    private suspend fun flushPendingQueueLocked(userId: String, token: String): String? {
+    private suspend fun flushPendingQueueLocked(userId: String): String? {
         val pending = roomDb.syncQueueDao().getPendingForUser(userId)
-        val api = authManager.apiClient
+        val userRef = firestore.collection("users").document(userId)
         for (item in pending) {
-            val outcome: ApiOutcome<Any> = when (item.entityType) {
-                "profile" -> {
-                    val prof = roomDb.accountDao().getProfile(userId)?.let { fromEntity(it) }
-                    if (prof != null) api.updateProfileCustomization(token, prof) else ApiOutcome.Success(Unit)
-                }
-                "preferences" -> {
-                    api.upsertPreferences(token, userId, _themeMode.value, false, _privacy.value, _voicePrefs.value)
-                }
-                "stats" -> {
-                    api.upsertStats(token, userId, _stats.value)
-                }
-                "thread" -> {
-                    api.upsertTableRow(token, "conversations", "id", item.payloadJson)
-                }
-                "message" -> {
-                    api.upsertTableRow(token, "messages", "id", item.payloadJson)
-                }
-                "memory" -> {
-                    if (item.operation == "delete") {
-                        api.deleteTableRow(token, "user_memories?id=eq.${item.entityId}")
-                    } else {
-                        api.upsertTableRow(token, "user_memories", "id", item.payloadJson)
+            try {
+                when (item.entityType) {
+                    "profile" -> {
+                        val prof = roomDb.accountDao().getProfile(userId)?.let { fromEntity(it) }
+                        if (prof != null) {
+                            val map = mutableMapOf<String, Any?>(
+                                "userId" to userId,
+                                "name" to prof.displayName.ifBlank { prof.username.ifBlank { "SWIFT User" } },
+                                "displayName" to prof.displayName.ifBlank { prof.username.ifBlank { "SWIFT User" } },
+                                "username" to prof.username,
+                                "email" to prof.email,
+                                "bio" to prof.bio,
+                                "avatarType" to prof.avatarType,
+                                "builtinAvatarId" to prof.builtinAvatarId,
+                                "avatarBgHex" to prof.avatarBgHex,
+                                "avatarAccentHex" to prof.avatarAccentHex,
+                                "avatarColor" to prof.avatarAccentHex,
+                                "avatarDecoration" to prof.avatarDecoration,
+                                "profileTheme" to prof.profileTheme,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                            val obj = runCatching { JSONObject(item.payloadJson) }.getOrNull()
+                            if (obj != null && obj.has("avatarDataBase64")) {
+                                map["avatarDataBase64"] = obj.optString("avatarDataBase64")
+                            }
+                            userRef.set(map.filterValues { it != null }, SetOptions.merge()).await()
+                        }
+                    }
+                    "preferences" -> {
+                        val priv = _privacy.value
+                        val voice = _voicePrefs.value
+                        val map = mapOf(
+                            "theme" to _themeMode.value,
+                            "voiceProvider" to voice.provider,
+                            "voiceId" to voice.voiceId,
+                            "voiceName" to voice.voiceName,
+                            "voiceGender" to voice.gender,
+                            "voiceStyle" to voice.style,
+                            "voiceSpeed" to voice.speed.toDouble(),
+                            "voicePitch" to voice.pitch.toDouble(),
+                            "voiceVolume" to voice.volume.toDouble(),
+                            "voiceLanguage" to voice.languageCode,
+                            "voiceAccent" to voice.accentLabel,
+                            "elevenLabsVoiceId" to voice.elevenLabsVoiceId,
+                            "privacyProfileVisibility" to priv.profileVisibility,
+                            "privacyShowStats" to priv.showStats,
+                            "privacyShowBio" to priv.showBio,
+                            "privacyChatHistoryCloudSync" to priv.chatHistoryCloudSync,
+                            "privacySaveMemory" to priv.saveLongTermMemory,
+                            "privacyAllowDiagnostics" to priv.allowDiagnostics,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                        userRef.set(map, SetOptions.merge()).await()
+                    }
+                    "floating" -> {
+                        val obj = runCatching { JSONObject(item.payloadJson) }.getOrNull()
+                        if (obj != null) {
+                            val map = mutableMapOf<String, Any?>(
+                                "floatingConfigJson" to obj.optString("floatingConfigJson").takeIf { it.isNotBlank() },
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                            if (obj.has("floatingIconBase64")) {
+                                map["floatingIconBase64"] = obj.optString("floatingIconBase64")
+                            }
+                            userRef.set(map.filterValues { it != null }, SetOptions.merge()).await()
+                        }
+                    }
+                    "stats" -> {
+                        val s = _stats.value
+                        val map = mapOf(
+                            "commandsCount" to s.commandsCount,
+                            "conversationCount" to s.conversationCount,
+                            "messageCount" to s.messageCount,
+                            "activityCount" to s.activityCount,
+                            "daysActive" to s.daysActive,
+                            "hoursSaved" to s.hoursSaved,
+                            "dailyCommands" to s.dailyCommands,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                        userRef.set(map, SetOptions.merge()).await()
+                    }
+                    "thread" -> {
+                        val obj = JSONObject(item.payloadJson)
+                        val docRef = userRef.collection("conversations").document(item.entityId)
+                        val map = mutableMapOf<String, Any?>(
+                            "userId" to userId,
+                            "title" to obj.optString("title", "New Chat"),
+                            "source" to obj.optString("source", "app"),
+                            "isDeleted" to obj.optBoolean("isDeleted", false),
+                            "archived" to obj.optBoolean("archived", false),
+                            "pinned" to obj.optBoolean("pinned", false),
+                            "createdAt" to safeBoundTimestamp(obj.optLong("createdAt", System.currentTimeMillis())),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                        obj.optString("parentThreadId").takeIf { it.isNotBlank() && !obj.isNull("parentThreadId") }
+                            ?.let { map["parentThreadId"] = it }
+                        obj.optString("branchAnchorMessageId").takeIf { it.isNotBlank() && !obj.isNull("branchAnchorMessageId") }
+                            ?.let { map["branchAnchorMessageId"] = it }
+                        docRef.set(map.filterValues { it != null }).await()
+                    }
+                    "message" -> {
+                        val obj = JSONObject(item.payloadJson)
+                        val docRef = userRef.collection("messages").document(item.entityId)
+                        val map = mutableMapOf<String, Any?>(
+                            "userId" to userId,
+                            "threadId" to obj.optString("threadId"),
+                            "sender" to obj.optString("sender", "swift"),
+                            "text" to obj.optString("text", ""),
+                            "sourceLabel" to obj.optString("sourceLabel").takeIf { it.isNotBlank() && !obj.isNull("sourceLabel") },
+                            "isError" to obj.optBoolean("isError", false),
+                            "isLocalFallback" to obj.optBoolean("isLocalFallback", false),
+                            "attachedFileName" to obj.optString("attachedFileName").takeIf { it.isNotBlank() && !obj.isNull("attachedFileName") },
+                            "feedback" to obj.optString("feedback").takeIf { it.isNotBlank() && !obj.isNull("feedback") },
+                            "sourcesJson" to obj.optString("sourcesJson").takeIf { it.isNotBlank() && !obj.isNull("sourcesJson") },
+                            "createdAt" to safeBoundTimestamp(obj.optLong("createdAt", System.currentTimeMillis()))
+                        )
+                        if (obj.has("editedAt") && !obj.isNull("editedAt")) {
+                            map["editedAtMs"] = obj.optLong("editedAt")
+                        }
+                        docRef.set(map.filterValues { it != null }).await()
+                    }
+                    "memory" -> {
+                        val docRef = userRef.collection("memories").document(item.entityId)
+                        if (item.operation == "delete") {
+                            docRef.delete().await()
+                        } else {
+                            val obj = JSONObject(item.payloadJson)
+                            val map = mapOf(
+                                "userId" to userId,
+                                "memoryKey" to obj.optString("memoryKey", "General"),
+                                "memoryValue" to obj.optString("memoryValue", ""),
+                                "category" to obj.optString("category", "PREFERENCE"),
+                                "createdAt" to safeBoundTimestamp(obj.optLong("createdAt", System.currentTimeMillis())),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                            docRef.set(map).await()
+                        }
                     }
                 }
-                else -> ApiOutcome.Success(Unit)
-            }
-
-            if (outcome is ApiOutcome.Success) {
                 roomDb.syncQueueDao().deleteById(item.queueId)
-            } else if (outcome is ApiOutcome.Failure) {
-                roomDb.syncQueueDao().markRetryError(item.queueId, outcome.message)
-                return outcome.message
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.WRITE, "users/$userId/${item.entityType}/${item.entityId}")
+                roomDb.syncQueueDao().markRetryError(item.queueId, e.message)
+                return e.message ?: "Firestore sync error"
             }
         }
         return null
     }
 
-    private suspend fun pullAndMergeChats(userId: String, token: String) {
-        val api = authManager.apiClient
-        val convRes = api.fetchTableRows(token, "conversations?user_id=eq.$userId&order=updated_at.desc")
-        val msgRes = api.fetchTableRows(token, "messages?user_id=eq.$userId&order=created_at.asc")
-        if (convRes !is ApiOutcome.Success || msgRes !is ApiOutcome.Success) return
+    private fun safeBoundTimestamp(epochMs: Long): Timestamp {
+        val clamped = minOf(epochMs, System.currentTimeMillis() - 1000L)
+        return Timestamp(Date(clamped))
+    }
 
-        val messagesByConv = mutableMapOf<String, MutableList<CachedMessageEntity>>()
-        for (i in 0 until msgRes.data.length()) {
-            val m = msgRes.data.optJSONObject(i) ?: continue
-            val cid = m.optString("conversation_id", "").ifBlank { continue }
-            val entity = CachedMessageEntity(
-                id = m.optString("id"),
-                threadId = cid,
-                userId = userId,
-                sender = m.optString("sender", "swift"),
-                text = m.optString("content", ""),
-                timestamp = SupabaseApiClient.parseIsoTimestamp(m.optString("created_at")) ?: System.currentTimeMillis(),
-                sourceLabel = if (m.isNull("source_label")) null else m.optString("source_label"),
-                isError = m.optBoolean("is_error", false),
-                isLocalFallback = m.optBoolean("is_local_fallback", false),
-                attachedFileName = if (m.isNull("attached_file_name")) null else m.optString("attached_file_name")
-            )
-            messagesByConv.getOrPut(cid) { mutableListOf() }.add(entity)
-        }
+    private suspend fun pullAndMergeChats(userId: String) {
+        val userRef = firestore.collection("users").document(userId)
+        try {
+            val convSnap = userRef.collection("conversations")
+                .orderBy("updatedAt", Query.Direction.DESCENDING)
+                .get().await()
+            val msgSnap = userRef.collection("messages")
+                .orderBy("createdAt", Query.Direction.ASCENDING)
+                .get().await()
 
-        val threadsEntities = mutableListOf<CachedThreadEntity>()
-        val msgEntities = mutableListOf<CachedMessageEntity>()
-        for (i in 0 until convRes.data.length()) {
-            val c = convRes.data.optJSONObject(i) ?: continue
-            val tid = c.optString("id", "").ifBlank { continue }
-            threadsEntities.add(
-                CachedThreadEntity(
-                    id = tid,
+            val messagesByConv = mutableMapOf<String, MutableList<CachedMessageEntity>>()
+            for (doc in msgSnap.documents) {
+                val cid = doc.getString("threadId").orEmpty().ifBlank { continue }
+                val entity = CachedMessageEntity(
+                    id = doc.id,
+                    threadId = cid,
                     userId = userId,
-                    title = c.optString("title", "New Chat"),
-                    source = c.optString("source", "app"),
-                    isDeleted = c.optBoolean("is_deleted", false),
-                    createdAt = SupabaseApiClient.parseIsoTimestamp(c.optString("created_at")) ?: System.currentTimeMillis(),
-                    updatedAt = SupabaseApiClient.parseIsoTimestamp(c.optString("updated_at")) ?: System.currentTimeMillis()
+                    sender = doc.getString("sender") ?: "swift",
+                    text = doc.getString("text") ?: "",
+                    timestamp = (doc.get("createdAt") as? Timestamp)?.toDate()?.time ?: System.currentTimeMillis(),
+                    sourceLabel = doc.getString("sourceLabel"),
+                    isError = doc.getBoolean("isError") ?: false,
+                    isLocalFallback = doc.getBoolean("isLocalFallback") ?: false,
+                    attachedFileName = doc.getString("attachedFileName"),
+                    editedAt = doc.getLong("editedAtMs"),
+                    feedback = doc.getString("feedback"),
+                    sourcesJson = doc.getString("sourcesJson")
                 )
-            )
-            msgEntities.addAll(messagesByConv[tid].orEmpty())
-        }
+                messagesByConv.getOrPut(cid) { mutableListOf() }.add(entity)
+            }
 
-        if (threadsEntities.isNotEmpty()) {
-            roomDb.chatDao().upsertThreads(threadsEntities)
-            if (msgEntities.isNotEmpty()) roomDb.chatDao().upsertMessages(msgEntities)
-            val active = loadThreadsFromRoom(userId)
-            val deleted = loadDeletedThreadsFromRoom(userId)
-            chatStore.replaceThreadsFromSync(active, deleted)
+            val threadsEntities = mutableListOf<CachedThreadEntity>()
+            val msgEntities = mutableListOf<CachedMessageEntity>()
+            for (doc in convSnap.documents) {
+                val tid = doc.id
+                threadsEntities.add(
+                    CachedThreadEntity(
+                        id = tid,
+                        userId = userId,
+                        title = doc.getString("title") ?: "New Chat",
+                        source = doc.getString("source") ?: "app",
+                        isDeleted = doc.getBoolean("isDeleted") ?: false,
+                        createdAt = (doc.get("createdAt") as? Timestamp)?.toDate()?.time ?: System.currentTimeMillis(),
+                        updatedAt = (doc.get("updatedAt") as? Timestamp)?.toDate()?.time ?: System.currentTimeMillis(),
+                        parentThreadId = doc.getString("parentThreadId"),
+                        branchAnchorMessageId = doc.getString("branchAnchorMessageId"),
+                        archived = doc.getBoolean("archived") ?: false,
+                        pinned = doc.getBoolean("pinned") ?: false
+                    )
+                )
+                msgEntities.addAll(messagesByConv[tid].orEmpty())
+            }
+
+            if (threadsEntities.isNotEmpty()) {
+                roomDb.chatDao().upsertThreads(threadsEntities)
+                if (msgEntities.isNotEmpty()) roomDb.chatDao().upsertMessages(msgEntities)
+                val active = loadThreadsFromRoom(userId)
+                val deleted = loadDeletedThreadsFromRoom(userId)
+                chatStore.replaceThreadsFromSync(active, deleted)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, "users/$userId/conversations")
         }
     }
 
-    private suspend fun pullAndMergeMemories(userId: String, token: String) {
-        val api = authManager.apiClient
-        val memRes = api.fetchTableRows(token, "user_memories?user_id=eq.$userId&order=updated_at.desc")
-        if (memRes !is ApiOutcome.Success) return
-        val entities = mutableListOf<CachedMemoryEntity>()
-        for (i in 0 until memRes.data.length()) {
-            val obj = memRes.data.optJSONObject(i) ?: continue
-            val id = obj.optString("id", "").ifBlank { continue }
-            val createdMs = SupabaseApiClient.parseIsoTimestamp(obj.optString("created_at")) ?: System.currentTimeMillis()
-            val updatedMs = SupabaseApiClient.parseIsoTimestamp(obj.optString("updated_at")) ?: createdMs
-            entities.add(
+    private suspend fun pullAndMergeMemories(userId: String) {
+        val colRef = firestore.collection("users").document(userId).collection("memories")
+        try {
+            val snap = colRef.orderBy("updatedAt", Query.Direction.DESCENDING).get().await()
+            val entities = snap.documents.map { doc ->
+                val createdMs = (doc.get("createdAt") as? Timestamp)?.toDate()?.time ?: System.currentTimeMillis()
+                val updatedMs = (doc.get("updatedAt") as? Timestamp)?.toDate()?.time ?: createdMs
                 CachedMemoryEntity(
-                    id = id,
+                    id = doc.id,
                     userId = userId,
-                    memoryKey = obj.optString("memory_key", "General"),
-                    memoryValue = obj.optString("memory_value", ""),
-                    category = obj.optString("category", "PREFERENCE"),
+                    memoryKey = doc.getString("memoryKey") ?: "General",
+                    memoryValue = doc.getString("memoryValue") ?: "",
+                    category = doc.getString("category") ?: "PREFERENCE",
                     createdAt = createdMs,
                     updatedAt = updatedMs
                 )
-            )
-        }
-        if (entities.isNotEmpty()) {
-            roomDb.memoryDao().upsertMemories(entities)
-        }
-        val merged = roomDb.memoryDao().getMemoriesForUser(userId).map { fromMemoryEntity(it) }
-        if (merged.isNotEmpty()) {
-            memoryManager.replaceAll(merged)
+            }
+            if (entities.isNotEmpty()) {
+                roomDb.memoryDao().upsertMemories(entities)
+            }
+            val merged = roomDb.memoryDao().getMemoriesForUser(userId).map { fromMemoryEntity(it) }
+            if (merged.isNotEmpty()) {
+                memoryManager.replaceAll(merged)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, colRef.path)
         }
     }
 
@@ -393,6 +606,8 @@ class SwiftCloudSyncManager(
 
     suspend fun changeUsernameWithStatsReset(newUsername: String): Result<Pair<SwiftUserProfile, SwiftAccountStats>> {
         val curr = _profile.value ?: return Result.failure(IllegalStateException("No active profile loaded."))
+        val uid = activeUidOrNull() ?: return Result.failure(IllegalStateException("Sign in with Google to change your username."))
+        if (curr.userId != uid) return Result.failure(IllegalStateException("Profile ownership mismatch."))
         val clean = newUsername.trim()
         authManager.validateUsername(clean)?.let { return Result.failure(IllegalArgumentException(it)) }
         if (clean.equals(curr.username, ignoreCase = true)) {
@@ -402,24 +617,79 @@ class SwiftCloudSyncManager(
         if (remainingDays > 0) {
             return Result.failure(IllegalStateException("You can change your username again in $remainingDays day(s)."))
         }
+        if (!isOnlineProvider()) {
+            return Result.failure(IllegalStateException("Changing your username requires an active internet connection."))
+        }
 
-        val token = authManager.ensureValidAccessToken()
-            ?: return Result.failure(IllegalStateException("Changing your username requires an active online session."))
+        val oldLower = curr.username.trim().lowercase()
+        val newLower = clean.lowercase()
+        val newClaimRef = firestore.collection("usernames").document(newLower)
+        val oldClaimRef = if (oldLower.isNotBlank()) firestore.collection("usernames").document(oldLower) else null
+        val userDocRef = firestore.collection("users").document(uid)
 
-        return when (val res = authManager.apiClient.changeUsernameAndResetStats(token, clean)) {
-            is ApiOutcome.Failure -> Result.failure(IllegalStateException(res.message))
-            is ApiOutcome.Success -> {
-                val (updatedProfile, resetStats) = res.data
-                // Persist locally in Room immediately; chat history & memories remain untouched!
-                roomDb.accountDao().upsertProfile(toEntity(updatedProfile))
-                roomDb.accountDao().upsertStats(toEntity(updatedProfile.userId, resetStats))
-                _profile.value = updatedProfile
-                _stats.value = resetStats
-                authManager.getCurrentSupabaseSession()?.let { s ->
-                    authManager.persistSession(s, updatedProfile.username, updatedProfile.displayName)
+        return try {
+            firestore.runTransaction { tx ->
+                val newClaimSnap = tx.get(newClaimRef)
+                if (newClaimSnap.exists() && newClaimSnap.getString("userId") != uid) {
+                    throw DuplicateUsernameException(clean)
                 }
-                Result.success(Pair(updatedProfile, resetStats))
-            }
+                if (oldClaimRef != null && oldLower != newLower) {
+                    val oldSnap = tx.get(oldClaimRef)
+                    if (oldSnap.exists() && oldSnap.getString("userId") == uid) {
+                        tx.delete(oldClaimRef)
+                    }
+                }
+                tx.set(
+                    newClaimRef,
+                    mapOf(
+                        "userId" to uid,
+                        "username" to clean,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                tx.update(
+                    userDocRef,
+                    mapOf(
+                        "username" to clean,
+                        "lastUsernameChangeAt" to FieldValue.serverTimestamp(),
+                        "statsResetAt" to FieldValue.serverTimestamp(),
+                        "commandsCount" to 0L,
+                        "conversationCount" to 0L,
+                        "messageCount" to 0L,
+                        "activityCount" to 0L,
+                        "daysActive" to 0L,
+                        "hoursSaved" to 0.0,
+                        "dailyCommands" to 0L,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }.await()
+
+            val now = System.currentTimeMillis()
+            val updatedProfile = curr.copy(
+                username = clean,
+                lastUsernameChangeAt = now,
+                updatedAt = now
+            )
+            val resetStats = SwiftAccountStats(statsResetAt = now)
+
+            // Persist locally in Room immediately; chat history & memories remain untouched!
+            roomDb.accountDao().upsertProfile(toEntity(updatedProfile))
+            roomDb.accountDao().upsertStats(toEntity(uid, resetStats))
+            _profile.value = updatedProfile
+            _stats.value = resetStats
+            authManager.cacheProfileIdentity(updatedProfile.username, updatedProfile.displayName)
+            Result.success(Pair(updatedProfile, resetStats))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: DuplicateUsernameException) {
+            Result.failure(e)
+        } catch (e: FirebaseFirestoreException) {
+            handleFirestoreError(e, OperationType.UPDATE, userDocRef.path)
+            Result.failure(IllegalStateException("Could not update username: ${e.message ?: e.code.name}"))
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, userDocRef.path)
+            Result.failure(e)
         }
     }
 
@@ -452,6 +722,7 @@ class SwiftCloudSyncManager(
         )
         roomDb.accountDao().upsertProfile(toEntity(updated))
         _profile.value = updated
+        authManager.cacheProfileIdentity(updated.username, updated.displayName)
         enqueueAndTrySync(curr.userId, "profile", curr.userId, "upsert", "{}")
         return Result.success(updated)
     }
@@ -461,28 +732,18 @@ class SwiftCloudSyncManager(
         SwiftAvatarManager.saveLocalAvatarBytes(context, curr.userId, jpegBytes)
         _localAvatarFileVersion.value = System.currentTimeMillis()
 
-        val token = authManager.ensureValidAccessToken()
-        var remotePath = "${curr.userId}/avatar.jpg"
-        if (token != null && isOnlineProvider()) {
-            when (val up = authManager.apiClient.uploadAvatarBytes(token, curr.userId, jpegBytes)) {
-                is ApiOutcome.Success -> remotePath = up.data
-                is ApiOutcome.Failure -> {
-                    val offlineProf = curr.copy(avatarType = "custom", avatarUrl = remotePath, updatedAt = System.currentTimeMillis())
-                    roomDb.accountDao().upsertProfile(toEntity(offlineProf))
-                    _profile.value = offlineProf
-                    enqueueAndTrySync(curr.userId, "profile", curr.userId, "upsert", "{}")
-                    return Result.success(offlineProf)
-                }
-            }
-        }
+        val thumbB64 = SwiftAvatarManager.encodeThumbnailBase64(jpegBytes)
         val updated = curr.copy(
             avatarType = "custom",
-            avatarUrl = remotePath,
+            avatarUrl = "local_synced",
             updatedAt = System.currentTimeMillis()
         )
         roomDb.accountDao().upsertProfile(toEntity(updated))
         _profile.value = updated
-        enqueueAndTrySync(curr.userId, "profile", curr.userId, "upsert", "{}")
+        val payload = JSONObject().apply {
+            if (thumbB64 != null) put("avatarDataBase64", thumbB64)
+        }.toString()
+        enqueueAndTrySync(curr.userId, "profile", curr.userId, "upsert", payload)
         return Result.success(updated)
     }
 
@@ -490,11 +751,6 @@ class SwiftCloudSyncManager(
         val curr = _profile.value ?: return Result.failure(IllegalStateException("Profile not loaded."))
         SwiftAvatarManager.deleteLocalAvatar(context, curr.userId)
         _localAvatarFileVersion.value = System.currentTimeMillis()
-        val token = authManager.ensureValidAccessToken()
-        val oldPath = curr.avatarUrl
-        if (token != null && !oldPath.isNullOrBlank() && isOnlineProvider()) {
-            authManager.apiClient.deleteAvatarObject(token, oldPath)
-        }
         val updated = curr.copy(
             avatarType = "builtin",
             builtinAvatarId = fallbackBuiltinId,
@@ -503,7 +759,8 @@ class SwiftCloudSyncManager(
         )
         roomDb.accountDao().upsertProfile(toEntity(updated))
         _profile.value = updated
-        enqueueAndTrySync(curr.userId, "profile", curr.userId, "upsert", "{}")
+        val payload = JSONObject().apply { put("avatarDataBase64", "") }.toString()
+        enqueueAndTrySync(curr.userId, "profile", curr.userId, "upsert", payload)
         return Result.success(updated)
     }
 
@@ -517,16 +774,31 @@ class SwiftCloudSyncManager(
         themeMode: String = _themeMode.value,
         reducedMotion: Boolean = false
     ) {
-        val userId = authManager.getCurrentSupabaseSession()?.userId ?: return
+        val savedVoice = com.example.util.SwiftVoicePrefsStore.save(context, voice)
+        val userId = activeUidOrNull() ?: return
         _privacy.value = privacy
-        _voicePrefs.value = voice
+        _voicePrefs.value = savedVoice
         _themeMode.value = themeMode
-        savePreferencesToRoom(userId, themeMode, reducedMotion, privacy, voice)
+        savePreferencesToRoom(userId, themeMode, reducedMotion, privacy, savedVoice)
         enqueueAndTrySync(userId, "preferences", userId, "upsert", "{}")
     }
 
+    suspend fun syncFloatingCustomization(
+        settings: com.example.system.FloatingCustomizationSettings,
+        iconBase64: String? = null
+    ) {
+        val userId = activeUidOrNull() ?: return
+        val payload = JSONObject().apply {
+            put("floatingConfigJson", com.example.system.SwiftFloatingPreferences.toJsonString(settings))
+            if (iconBase64 != null) {
+                put("floatingIconBase64", iconBase64)
+            }
+        }.toString()
+        enqueueAndTrySync(userId, "floating", userId, "upsert", payload)
+    }
+
     suspend fun recordCommandExecuted(commandsDelta: Long = 1L, messagesDelta: Long = 0L, newConversation: Boolean = false) {
-        val userId = authManager.getCurrentSupabaseSession()?.userId ?: return
+        val userId = activeUidOrNull() ?: return
         val curr = _stats.value
         val next = curr.copy(
             commandsCount = curr.commandsCount + commandsDelta,
@@ -546,7 +818,7 @@ class SwiftCloudSyncManager(
     // ------------------------------------------------------------------------
 
     suspend fun syncThread(thread: ChatThread, isDeleted: Boolean = false) {
-        val userId = authManager.getCurrentSupabaseSession()?.userId ?: return
+        val userId = activeUidOrNull() ?: return
         roomDb.chatDao().upsertThread(
             CachedThreadEntity(
                 id = thread.id,
@@ -555,24 +827,29 @@ class SwiftCloudSyncManager(
                 source = thread.source,
                 isDeleted = isDeleted,
                 createdAt = thread.createdAt,
-                updatedAt = thread.updatedAt
+                updatedAt = thread.updatedAt,
+                parentThreadId = thread.parentThreadId,
+                branchAnchorMessageId = thread.branchAnchorMessageId,
+                archived = thread.archived,
+                pinned = thread.pinned
             )
         )
         if (!_privacy.value.chatHistoryCloudSync) return
         val payload = JSONObject().apply {
-            put("id", thread.id)
-            put("user_id", userId)
             put("title", thread.title)
             put("source", thread.source)
-            put("is_deleted", isDeleted)
-            put("created_at", SupabaseApiClient.formatIsoTimestamp(thread.createdAt))
-            put("updated_at", SupabaseApiClient.formatIsoTimestamp(thread.updatedAt))
+            put("isDeleted", isDeleted)
+            put("archived", thread.archived)
+            put("pinned", thread.pinned)
+            if (thread.parentThreadId != null) put("parentThreadId", thread.parentThreadId)
+            if (thread.branchAnchorMessageId != null) put("branchAnchorMessageId", thread.branchAnchorMessageId)
+            put("createdAt", thread.createdAt)
         }
         enqueueAndTrySync(userId, "thread", thread.id, "upsert", payload.toString())
     }
 
     suspend fun syncMessage(threadId: String, msg: ChatMessage) {
-        val userId = authManager.getCurrentSupabaseSession()?.userId ?: return
+        val userId = activeUidOrNull() ?: return
         roomDb.chatDao().upsertMessage(
             CachedMessageEntity(
                 id = msg.id,
@@ -584,27 +861,32 @@ class SwiftCloudSyncManager(
                 sourceLabel = msg.sourceLabel,
                 isError = msg.isError,
                 isLocalFallback = msg.isLocalFallback,
-                attachedFileName = msg.attachedFileName
+                attachedFileName = msg.attachedFileName,
+                editedAt = msg.editedAt,
+                feedback = msg.feedback,
+                sourcesJson = msg.sourcesJson,
+                codeProjectId = msg.codeProjectId
             )
         )
         if (!_privacy.value.chatHistoryCloudSync) return
         val payload = JSONObject().apply {
-            put("id", msg.id)
-            put("conversation_id", threadId)
-            put("user_id", userId)
+            put("threadId", threadId)
             put("sender", if (msg.sender == "user") "user" else "swift")
-            put("content", msg.text)
-            if (msg.sourceLabel != null) put("source_label", msg.sourceLabel) else put("source_label", JSONObject.NULL)
-            put("is_error", msg.isError)
-            put("is_local_fallback", msg.isLocalFallback)
-            if (msg.attachedFileName != null) put("attached_file_name", msg.attachedFileName) else put("attached_file_name", JSONObject.NULL)
-            put("created_at", SupabaseApiClient.formatIsoTimestamp(msg.timestamp))
+            put("text", msg.text)
+            if (msg.sourceLabel != null) put("sourceLabel", msg.sourceLabel) else put("sourceLabel", JSONObject.NULL)
+            put("isError", msg.isError)
+            put("isLocalFallback", msg.isLocalFallback)
+            if (msg.attachedFileName != null) put("attachedFileName", msg.attachedFileName) else put("attachedFileName", JSONObject.NULL)
+            if (msg.feedback != null) put("feedback", msg.feedback) else put("feedback", JSONObject.NULL)
+            if (msg.sourcesJson != null) put("sourcesJson", msg.sourcesJson) else put("sourcesJson", JSONObject.NULL)
+            if (msg.editedAt != null) put("editedAt", msg.editedAt)
+            put("createdAt", msg.timestamp)
         }
         enqueueAndTrySync(userId, "message", msg.id, "upsert", payload.toString())
     }
 
     suspend fun syncMemory(record: MemoryRecord) {
-        val userId = authManager.getCurrentSupabaseSession()?.userId ?: return
+        val userId = activeUidOrNull() ?: return
         val now = System.currentTimeMillis()
         roomDb.memoryDao().upsertMemory(
             CachedMemoryEntity(
@@ -618,25 +900,22 @@ class SwiftCloudSyncManager(
             )
         )
         val payload = JSONObject().apply {
-            put("id", record.id)
-            put("user_id", userId)
-            put("memory_key", record.key)
-            put("memory_value", record.value)
+            put("memoryKey", record.key)
+            put("memoryValue", record.value)
             put("category", record.category)
-            put("created_at", SupabaseApiClient.formatIsoTimestamp(record.createdAt))
-            put("updated_at", SupabaseApiClient.formatIsoTimestamp(now))
+            put("createdAt", record.createdAt)
         }
         enqueueAndTrySync(userId, "memory", record.id, "upsert", payload.toString())
     }
 
     suspend fun deleteMemory(memoryId: String) {
-        val userId = authManager.getCurrentSupabaseSession()?.userId ?: return
+        val userId = activeUidOrNull() ?: return
         roomDb.memoryDao().deleteMemoryById(userId, memoryId)
         enqueueAndTrySync(userId, "memory", memoryId, "delete", "{}")
     }
 
     suspend fun clearAllMemories() {
-        val userId = authManager.getCurrentSupabaseSession()?.userId ?: return
+        val userId = activeUidOrNull() ?: return
         val existingIds = roomDb.memoryDao().getMemoriesForUser(userId).map { it.id }
         roomDb.memoryDao().deleteAllMemoriesForUser(userId)
         existingIds.forEach { id ->
@@ -651,12 +930,9 @@ class SwiftCloudSyncManager(
             )
         }
         if (existingIds.isNotEmpty() && authManager.isBackendConfigured() && isOnlineProvider()) {
-            val token = authManager.ensureValidAccessToken()
-            if (token != null) {
-                val err = flushPendingQueueLocked(userId, token)
-                refreshSyncSnapshot(userId, if (err == null) CloudSyncStatus.SYNCED else CloudSyncStatus.BACKUP_FAILED, err)
-                return
-            }
+            val err = flushPendingQueueLocked(userId)
+            refreshSyncSnapshot(userId, if (err == null) CloudSyncStatus.SYNCED else CloudSyncStatus.OFFLINE_CHANGES_PENDING, err)
+            return
         }
         refreshSyncSnapshot(userId)
     }
@@ -675,7 +951,7 @@ class SwiftCloudSyncManager(
         val threads = loadThreadsFromRoom(userId)
         val memories = roomDb.memoryDao().getMemoriesForUser(userId)
         return JSONObject().apply {
-            put("exportedAt", SupabaseApiClient.formatIsoTimestamp(System.currentTimeMillis()))
+            put("exportedAt", OkHttpSwiftTransport.formatIsoTimestamp(System.currentTimeMillis()))
             put("userId", userId)
             put("username", prof?.username ?: "")
             put("displayName", prof?.displayName ?: "")
@@ -708,16 +984,13 @@ class SwiftCloudSyncManager(
                 payloadJson = payloadJson
             )
         )
-        if (authManager.isBackendConfigured() && isOnlineProvider()) {
-            val token = authManager.ensureValidAccessToken()
-            if (token != null) {
-                val err = flushPendingQueueLocked(userId, token)
-                refreshSyncSnapshot(userId, if (err == null) CloudSyncStatus.SYNCED else CloudSyncStatus.BACKUP_FAILED, err)
-                if (err == null) {
-                    _syncState.value = _syncState.value.copy(lastSyncedAt = System.currentTimeMillis())
-                }
-                return
+        if (authManager.isBackendConfigured() && isOnlineProvider() && activeUidOrNull() == userId) {
+            val err = flushPendingQueueLocked(userId)
+            refreshSyncSnapshot(userId, if (err == null) CloudSyncStatus.SYNCED else CloudSyncStatus.OFFLINE_CHANGES_PENDING, err)
+            if (err == null) {
+                setSyncState(_syncState.value.copy(lastSyncedAt = System.currentTimeMillis()))
             }
+            return
         }
         refreshSyncSnapshot(userId)
     }
@@ -778,7 +1051,11 @@ class SwiftCloudSyncManager(
                     sourceLabel = m.sourceLabel,
                     isError = m.isError,
                     isLocalFallback = m.isLocalFallback,
-                    attachedFileName = m.attachedFileName
+                    attachedFileName = m.attachedFileName,
+                    editedAt = m.editedAt,
+                    feedback = m.feedback,
+                    sourcesJson = m.sourcesJson,
+                    codeProjectId = m.codeProjectId
                 )
             }
             ChatThread(
@@ -787,7 +1064,11 @@ class SwiftCloudSyncManager(
                 messages = if (msgs.isEmpty()) listOf(SwiftChatHistoryStore.defaultWelcomeMessage()) else msgs,
                 createdAt = t.createdAt,
                 updatedAt = t.updatedAt,
-                source = t.source
+                source = t.source,
+                parentThreadId = t.parentThreadId,
+                branchAnchorMessageId = t.branchAnchorMessageId,
+                archived = t.archived,
+                pinned = t.pinned
             )
         }
     }

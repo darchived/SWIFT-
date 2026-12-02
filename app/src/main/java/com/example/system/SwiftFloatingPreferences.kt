@@ -1,21 +1,27 @@
 package com.example.system
 
 import android.content.Context
-import android.content.SharedPreferences
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.util.Base64
 import android.util.Log
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.File
 
 /**
  * Data model for all Floating Assistant customizable attributes.
  */
 data class FloatingCustomizationSettings(
     // 1. Bubble Image & Icon
+    val iconMode: String = "GLYPH", // "GLYPH", "LOGO", "CUSTOM_IMAGE"
     val useCustomImage: Boolean = false,
     val customImageUri: String? = null,
-    val customIconName: String = "SW", // "SW", "⚡", "🎙️", "⭐", "🤖", "🔥"
+    val customIconName: String = "SW", // "SW", "⚡", "🎙️", "⭐", "🤖", "🔥", "◈", "✦", "AI"
     val bubbleShape: String = "CIRCLE", // "CIRCLE", "ROUNDED_SQUARE", "SQUIRCLE", "SQUARE"
     val bubbleCornerRadiusDp: Int = 30,
     val imageSizeDp: Int = 60, // 40..100
@@ -75,6 +81,11 @@ object SwiftFloatingPreferences {
     private const val PREFS_NAME = "swift_floating_assistant_prefs"
     private const val KEY_SETTINGS_JSON = "customization_settings_json"
 
+    private const val CUSTOM_ICON_DIR = "floating_icons"
+    private const val CUSTOM_ICON_FILE = "custom_floating_icon.png"
+
+    val FLOATING_ICON_OPTIONS = listOf("SW", "⚡", "🎙️", "⭐", "🤖", "🔥", "◈", "✦", "AI")
+
     private val _settingsFlow = MutableStateFlow(FloatingCustomizationSettings())
     val settingsFlow: StateFlow<FloatingCustomizationSettings> = _settingsFlow.asStateFlow()
 
@@ -87,17 +98,102 @@ object SwiftFloatingPreferences {
         isInitialized = true
     }
 
+    fun getCustomIconFile(context: Context): File {
+        val dir = File(context.applicationContext.filesDir, CUSTOM_ICON_DIR)
+        if (!dir.exists()) dir.mkdirs()
+        return File(dir, CUSTOM_ICON_FILE)
+    }
+
+    fun loadCustomFloatingIconBitmap(context: Context, customPath: String? = null): Bitmap? {
+        return try {
+            val file = if (!customPath.isNullOrBlank()) File(customPath) else getCustomIconFile(context)
+            if (file.exists()) BitmapFactory.decodeFile(file.absolutePath) else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun decodeFloatingIconBitmapFromUri(context: Context, uri: Uri): Bitmap? {
+        return try {
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                val raw = BitmapFactory.decodeStream(stream) ?: return null
+                val size = minOf(raw.width, raw.height).coerceAtLeast(1)
+                val xOffset = ((raw.width - size) / 2).coerceAtLeast(0)
+                val yOffset = ((raw.height - size) / 2).coerceAtLeast(0)
+                val square = Bitmap.createBitmap(raw, xOffset, yOffset, size, size)
+                Bitmap.createScaledBitmap(square, 256, 256, true)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed decoding floating icon URI: ${e.message}")
+            null
+        }
+    }
+
+    fun saveCustomFloatingIconBitmap(context: Context, bitmap: Bitmap): Pair<String, String?>? {
+        return try {
+            val scaled = if (bitmap.width != 256 || bitmap.height != 256) {
+                Bitmap.createScaledBitmap(bitmap, 256, 256, true)
+            } else bitmap
+            val outFile = getCustomIconFile(context)
+            outFile.outputStream().use { fos ->
+                scaled.compress(Bitmap.CompressFormat.PNG, 95, fos)
+            }
+            val thumbB64 = encodeIconBase64(scaled)
+            outFile.absolutePath to thumbB64
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed saving custom floating icon: ${e.message}", e)
+            null
+        }
+    }
+
+    fun encodeIconBase64(bitmap: Bitmap): String? {
+        return try {
+            val thumb = Bitmap.createScaledBitmap(bitmap, 128, 128, true)
+            val baos = ByteArrayOutputStream()
+            thumb.compress(Bitmap.CompressFormat.PNG, 90, baos)
+            val bytes = baos.toByteArray()
+            if (bytes.size > 160_000) null else Base64.encodeToString(bytes, Base64.NO_WRAP)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun restoreCustomIconFromBase64IfMissing(context: Context, base64: String?): String? {
+        if (base64.isNullOrBlank()) return null
+        return try {
+            val outFile = getCustomIconFile(context)
+            val bytes = Base64.decode(base64, Base64.DEFAULT)
+            if (bytes.isNotEmpty()) {
+                outFile.writeBytes(bytes)
+                outFile.absolutePath
+            } else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun loadSettings(context: Context): FloatingCustomizationSettings {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val jsonStr = prefs.getString(KEY_SETTINGS_JSON, null)
         if (jsonStr.isNullOrBlank()) {
             return FloatingCustomizationSettings()
         }
+        return fromJsonString(jsonStr)
+    }
 
+    fun fromJsonString(jsonStr: String): FloatingCustomizationSettings {
         return try {
             val json = JSONObject(jsonStr)
+            val useCustom = json.optBoolean("useCustomImage", false)
+            val iconModeRaw = json.optString("iconMode", "")
+            val resolvedIconMode = when {
+                iconModeRaw.isNotBlank() -> iconModeRaw
+                useCustom -> "CUSTOM_IMAGE"
+                else -> "GLYPH"
+            }
             FloatingCustomizationSettings(
-                useCustomImage = json.optBoolean("useCustomImage", false),
+                iconMode = resolvedIconMode,
+                useCustomImage = useCustom || resolvedIconMode == "CUSTOM_IMAGE",
                 customImageUri = json.optString("customImageUri").takeIf { it.isNotBlank() },
                 customIconName = json.optString("customIconName", "SW"),
                 bubbleShape = json.optString("bubbleShape", "CIRCLE"),
@@ -151,69 +247,79 @@ object SwiftFloatingPreferences {
         }
     }
 
+    fun toJsonString(settings: FloatingCustomizationSettings): String {
+        val json = JSONObject().apply {
+            put("iconMode", settings.iconMode)
+            put("useCustomImage", settings.useCustomImage || settings.iconMode == "CUSTOM_IMAGE")
+            put("customImageUri", settings.customImageUri ?: "")
+            put("customIconName", settings.customIconName)
+            put("bubbleShape", settings.bubbleShape)
+            put("bubbleCornerRadiusDp", settings.bubbleCornerRadiusDp)
+            put("imageSizeDp", settings.imageSizeDp)
+            put("imageOpacity", settings.imageOpacity.toDouble())
+            put("imageScale", settings.imageScale.toDouble())
+
+            put("bubbleBgColor", settings.bubbleBgColor)
+            put("bubbleBgOpacity", settings.bubbleBgOpacity.toDouble())
+            put("useGradient", settings.useGradient)
+            put("gradientStartColor", settings.gradientStartColor)
+            put("gradientEndColor", settings.gradientEndColor)
+            put("gradientDirection", settings.gradientDirection)
+            put("outlineEnabled", settings.outlineEnabled)
+            put("outlineColor", settings.outlineColor)
+            put("outlineThicknessDp", settings.outlineThicknessDp)
+            put("outlineOpacity", settings.outlineOpacity.toDouble())
+            put("outlineDashed", settings.outlineDashed)
+
+            put("idleOutlineColor", settings.idleOutlineColor)
+            put("wakeDetectedOutlineColor", settings.wakeDetectedOutlineColor)
+            put("listeningOutlineColor", settings.listeningOutlineColor)
+            put("processingOutlineColor", settings.processingOutlineColor)
+            put("speakingOutlineColor", settings.speakingOutlineColor)
+            put("errorOutlineColor", settings.errorOutlineColor)
+
+            put("panelBgColor", settings.panelBgColor)
+            put("panelBgOpacity", settings.panelBgOpacity.toDouble())
+            put("panelCornerRadiusDp", settings.panelCornerRadiusDp)
+            put("panelOutlineEnabled", settings.panelOutlineEnabled)
+            put("panelOutlineColor", settings.panelOutlineColor)
+            put("panelOutlineThicknessDp", settings.panelOutlineThicknessDp)
+            put("panelWidthPercent", settings.panelWidthPercent.toDouble())
+            put("panelShadowElevationDp", settings.panelShadowElevationDp)
+            put("glowEnabled", settings.glowEnabled)
+            put("glowColor", settings.glowColor)
+
+            put("micButtonColor", settings.micButtonColor)
+            put("sendButtonColor", settings.sendButtonColor)
+            put("buttonCornerRadiusDp", settings.buttonCornerRadiusDp)
+            put("textColor", settings.textColor)
+            put("fontScale", settings.fontScale.toDouble())
+            put("dragSensitivity", settings.dragSensitivity.toDouble())
+            put("animationSpeed", settings.animationSpeed)
+            put("presetName", settings.presetName)
+        }
+        return json.toString()
+    }
+
     fun saveSettings(context: Context, settings: FloatingCustomizationSettings): Boolean {
         return try {
-            val json = JSONObject().apply {
-                put("useCustomImage", settings.useCustomImage)
-                put("customImageUri", settings.customImageUri ?: "")
-                put("customIconName", settings.customIconName)
-                put("bubbleShape", settings.bubbleShape)
-                put("bubbleCornerRadiusDp", settings.bubbleCornerRadiusDp)
-                put("imageSizeDp", settings.imageSizeDp)
-                put("imageOpacity", settings.imageOpacity.toDouble())
-                put("imageScale", settings.imageScale.toDouble())
-
-                put("bubbleBgColor", settings.bubbleBgColor)
-                put("bubbleBgOpacity", settings.bubbleBgOpacity.toDouble())
-                put("useGradient", settings.useGradient)
-                put("gradientStartColor", settings.gradientStartColor)
-                put("gradientEndColor", settings.gradientEndColor)
-                put("gradientDirection", settings.gradientDirection)
-                put("outlineEnabled", settings.outlineEnabled)
-                put("outlineColor", settings.outlineColor)
-                put("outlineThicknessDp", settings.outlineThicknessDp)
-                put("outlineOpacity", settings.outlineOpacity.toDouble())
-                put("outlineDashed", settings.outlineDashed)
-
-                put("idleOutlineColor", settings.idleOutlineColor)
-                put("wakeDetectedOutlineColor", settings.wakeDetectedOutlineColor)
-                put("listeningOutlineColor", settings.listeningOutlineColor)
-                put("processingOutlineColor", settings.processingOutlineColor)
-                put("speakingOutlineColor", settings.speakingOutlineColor)
-                put("errorOutlineColor", settings.errorOutlineColor)
-
-                put("panelBgColor", settings.panelBgColor)
-                put("panelBgOpacity", settings.panelBgOpacity.toDouble())
-                put("panelCornerRadiusDp", settings.panelCornerRadiusDp)
-                put("panelOutlineEnabled", settings.panelOutlineEnabled)
-                put("panelOutlineColor", settings.panelOutlineColor)
-                put("panelOutlineThicknessDp", settings.panelOutlineThicknessDp)
-                put("panelWidthPercent", settings.panelWidthPercent.toDouble())
-                put("panelShadowElevationDp", settings.panelShadowElevationDp)
-                put("glowEnabled", settings.glowEnabled)
-                put("glowColor", settings.glowColor)
-
-                put("micButtonColor", settings.micButtonColor)
-                put("sendButtonColor", settings.sendButtonColor)
-                put("buttonCornerRadiusDp", settings.buttonCornerRadiusDp)
-                put("textColor", settings.textColor)
-                put("fontScale", settings.fontScale.toDouble())
-                put("dragSensitivity", settings.dragSensitivity.toDouble())
-                put("animationSpeed", settings.animationSpeed)
-                put("presetName", settings.presetName)
-            }
-
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            prefs.edit().putString(KEY_SETTINGS_JSON, json.toString()).apply()
+            prefs.edit().putString(KEY_SETTINGS_JSON, toJsonString(settings)).apply()
 
             _settingsFlow.value = settings
-            Log.i(TAG, "Floating customization settings successfully saved: preset='${settings.presetName}'")
+            isInitialized = true
+            Log.i(TAG, "Floating customization settings successfully saved: preset='${settings.presetName}', iconMode='${settings.iconMode}'")
             true
         } catch (e: Exception) {
             Log.e(TAG, "Error saving settings: ${e.message}", e)
             false
         }
     }
+
+    /**
+     * Returns clean default settings without mutating SharedPreferences on disk.
+     */
+    fun defaultSettings(): FloatingCustomizationSettings = FloatingCustomizationSettings()
 
     fun resetToDefaults(context: Context): FloatingCustomizationSettings {
         val def = FloatingCustomizationSettings()

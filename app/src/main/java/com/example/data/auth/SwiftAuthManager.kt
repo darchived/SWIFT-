@@ -1,57 +1,60 @@
 package com.example.data.auth
 
 import android.content.Context
-import android.net.Uri
-import android.util.Patterns
+import android.util.Log
+import com.example.R
+import com.example.data.local.CachedPreferencesEntity
+import com.example.data.local.CachedProfileEntity
+import com.example.data.local.CachedStatsEntity
 import com.example.data.local.SwiftRoomDatabase
+import com.example.data.model.SwiftPrivacySettings
 import com.example.data.model.SwiftUserProfile
-import com.example.data.supabase.ApiOutcome
-import com.example.data.supabase.OkHttpSupabaseTransport
-import com.example.data.supabase.SupabaseApiClient
-import com.example.data.supabase.SupabaseConfigProvider
-import com.example.data.supabase.SupabaseHttpTransport
-import com.example.data.supabase.SupabaseSession
-import com.example.data.supabase.SwiftSecureStore
+import com.example.data.model.SwiftVoicePreferences
+import com.example.data.profile.SwiftAvatarManager
+import com.example.data.security.SwiftKeyConfigProvider
+import com.example.data.security.SwiftSecureStore
+import com.example.util.OperationType
+import com.example.util.SwiftNetworkMonitor
+import com.example.util.handleFirestoreError
+import com.example.util.inspectAppCheckConfiguration
+import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
+import com.google.firebase.Timestamp
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.GoogleAuthProvider
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.tasks.await
 import java.io.File
 
-sealed class AuthResult {
-    data class Success(val userId: String, val email: String, val name: String, val message: String) : AuthResult()
-    data class Error(val message: String) : AuthResult()
-}
-
-enum class OtpPurpose(val supabaseType: String, val title: String) {
-    SIGNUP("signup", "Verify your email"),
-    LOGIN_MFA("email", "Confirm login verification"),
-    RECOVERY("recovery", "Verify password recovery"),
-    EMAIL_CHANGE("email_change", "Confirm new email")
-}
-
-data class PendingOtpChallenge(
+data class UserSession(
+    val userId: String,
     val email: String,
-    val purpose: OtpPurpose,
-    val pendingUsername: String = "",
-    val pendingDisplayName: String = "",
-    val sentAtEpochMs: Long = System.currentTimeMillis()
+    val name: String,
+    val username: String = "",
+    val emailVerified: Boolean = false,
+    val provider: String = "google"
 )
 
 sealed class AuthFlowOutcome {
     data class Authenticated(
-        val session: SupabaseSession,
+        val session: UserSession,
         val profile: SwiftUserProfile?,
         val isNewUser: Boolean,
         val message: String
     ) : AuthFlowOutcome()
 
-    data class NeedsOtpVerification(
-        val challenge: PendingOtpChallenge,
-        val message: String
-    ) : AuthFlowOutcome()
-
     data class NeedsGoogleProfileSetup(
-        val session: SupabaseSession,
+        val session: UserSession,
         val suggestedDisplayName: String,
         val suggestedEmail: String
     ) : AuthFlowOutcome()
@@ -60,155 +63,138 @@ sealed class AuthFlowOutcome {
     data class Error(val message: String, val isRateLimited: Boolean = false) : AuthFlowOutcome()
 }
 
-data class UserSession(
-    val userId: String,
-    val email: String,
-    val name: String,
-    val username: String = "",
-    val emailVerified: Boolean = false,
-    val provider: String = "email"
-)
+private class UsernameAlreadyClaimedException(val username: String) : Exception("Username @$username is already taken.")
 
 /**
- * Real Supabase-backed Authentication Manager for SWIFT.
- * - Zero fake verification codes, zero local backdoors, zero plaintext passwords stored.
- * - Tokens persisted exclusively inside hardware-backed Android Keystore AES-GCM store.
+ * Pure Firebase Authentication (Google Sign-In via Credential Manager) +
+ * Cloud Firestore Enterprise account & profile manager for SWIFT.
  */
 class SwiftAuthManager(
     private val context: Context,
     private val secureStore: SwiftSecureStore = SwiftSecureStore(context),
-    private val transport: SupabaseHttpTransport = OkHttpSupabaseTransport(),
-    private val roomDb: SwiftRoomDatabase = SwiftRoomDatabase.getInstance(context)
+    private val roomDb: SwiftRoomDatabase = SwiftRoomDatabase.getInstance(context),
+    private val injectedAuth: FirebaseAuth? = null,
+    private val injectedFirestore: FirebaseFirestore? = null,
+    private val isOnlineProvider: () -> Boolean = { SwiftNetworkMonitor.getInstance(context).refresh().isOnline }
 ) {
     companion object {
-        private const val KEY_ACCESS = "sb_access_token"
-        private const val KEY_REFRESH = "sb_refresh_token"
-        private const val KEY_EXPIRES = "sb_expires_at"
-        private const val KEY_UID = "sb_user_id"
-        private const val KEY_EMAIL = "sb_user_email"
-        private const val KEY_EMAIL_VERIFIED = "sb_email_verified"
-        private const val KEY_PROVIDER = "sb_provider"
-        private const val KEY_DISPLAY_NAME = "sb_display_name"
-        private const val KEY_USERNAME = "sb_username"
-        private const val KEY_PKCE_VERIFIER = "sb_pkce_verifier"
-        private const val KEY_PKCE_PROVIDER = "sb_pkce_provider"
-        private const val KEY_LAST_OTP_RESEND = "sb_last_otp_resend_ms"
-
-        const val OTP_COOLDOWN_SECONDS = 60
+        private const val TAG = "SwiftAuthManager"
+        private const val KEY_USERNAME = "fb_username"
+        private const val KEY_DISPLAY_NAME = "fb_display_name"
         val USERNAME_REGEX = Regex("^[a-zA-Z0-9_]{3,24}$")
     }
 
-    val apiClient = SupabaseApiClient(
-        configProvider = { SupabaseConfigProvider.load(context, secureStore) },
-        transport = transport
-    )
+    val firebaseAuth: FirebaseAuth by lazy {
+        if (injectedAuth != null) return@lazy injectedAuth
+        if (FirebaseApp.getApps(context).isEmpty()) {
+            FirebaseApp.initializeApp(context)
+        }
+        Firebase.auth
+    }
 
-    private val _sessionState = MutableStateFlow(loadStoredSupabaseSession())
-    val sessionState: StateFlow<SupabaseSession?> = _sessionState.asStateFlow()
+    val firestore: FirebaseFirestore by lazy {
+        if (injectedFirestore != null) return@lazy injectedFirestore
+        if (FirebaseApp.getApps(context).isEmpty()) {
+            FirebaseApp.initializeApp(context)
+        }
+        val dbId = context.applicationContext.getString(R.string.firestore_database_id)
+        FirebaseFirestore.getInstance(dbId)
+    }
 
-    fun isBackendConfigured(): Boolean = SupabaseConfigProvider.load(context, secureStore).isConfigured
+    private val _sessionState = MutableStateFlow<UserSession?>(null)
+    val sessionState: StateFlow<UserSession?> = _sessionState.asStateFlow()
 
-    fun getCurrentSupabaseSession(): SupabaseSession? = _sessionState.value ?: loadStoredSupabaseSession()
+    init {
+        refreshSessionState()
+    }
+
+    fun isBackendConfigured(): Boolean {
+        return try {
+            if (FirebaseApp.getApps(context).isEmpty()) {
+                FirebaseApp.initializeApp(context)
+            }
+            SwiftKeyConfigProvider.inspectFirebase(context).isConfigured
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun initializeBackendHealth(): BackendHealthState {
+        val inspection = try {
+            if (FirebaseApp.getApps(context).isEmpty()) {
+                FirebaseApp.initializeApp(context)
+            }
+            SwiftKeyConfigProvider.inspectFirebase(context)
+        } catch (_: Exception) {
+            null
+        }
+        val appCheck = inspectAppCheckConfiguration(context)
+        SwiftAuthDiagnostics.updateInitState(
+            configured = inspection?.isConfigured == true,
+            projectId = inspection?.projectId.orEmpty(),
+            firestoreDatabaseId = inspection?.firestoreDatabaseId.orEmpty(),
+            appCheckSummary = appCheck.summary,
+            hasGoogleWebClientId = inspection?.hasGoogleWebClientId == true
+        )
+        val state = when {
+            inspection == null || !inspection.isConfigured -> {
+                BackendHealthState.Misconfigured(
+                    "Firebase Auth or Firestore Database configuration is missing in this build."
+                )
+            }
+            !isOnlineProvider() -> {
+                BackendHealthState.Unreachable(
+                    "Device is offline. Connect to the internet to sign in or sync with Firestore."
+                )
+            }
+            else -> {
+                BackendHealthState.Ready("${inspection.projectId} · Firestore")
+            }
+        }
+        SwiftAuthDiagnostics.updateHealth(state)
+        return state
+    }
 
     fun getActiveSession(): UserSession? {
-        val sb = getCurrentSupabaseSession() ?: return null
-        val displayName = secureStore.getString(KEY_DISPLAY_NAME).orEmpty()
-            .ifBlank { secureStore.getString(KEY_USERNAME).orEmpty() }
-            .ifBlank { sb.email.substringBefore("@").ifBlank { "SWIFT User" } }
-        val username = secureStore.getString(KEY_USERNAME).orEmpty()
+        return try {
+            val user = firebaseAuth.currentUser ?: return null.also { _sessionState.value = null }
+            val session = buildSession(user)
+            _sessionState.value = session
+            session
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun refreshSessionState(): UserSession? = getActiveSession()
+
+    private fun buildSession(
+        user: FirebaseUser,
+        usernameOverride: String? = null,
+        displayNameOverride: String? = null
+    ): UserSession {
+        val username = usernameOverride?.takeIf { it.isNotBlank() }
+            ?: secureStore.getString(KEY_USERNAME).orEmpty()
+        val displayName = displayNameOverride?.takeIf { it.isNotBlank() }
+            ?: secureStore.getString(KEY_DISPLAY_NAME).orEmpty()
+            .ifBlank { user.displayName.orEmpty() }
+            .ifBlank { username }
+            .ifBlank { user.email?.substringBefore("@").orEmpty() }
+            .ifBlank { "SWIFT User" }
         return UserSession(
-            userId = sb.userId,
-            email = sb.email,
+            userId = user.uid,
+            email = user.email.orEmpty(),
             name = displayName,
             username = username,
-            emailVerified = sb.emailVerified,
-            provider = sb.provider
+            emailVerified = user.isEmailVerified,
+            provider = "google"
         )
     }
 
-    private fun loadStoredSupabaseSession(): SupabaseSession? {
-        val access = secureStore.getString(KEY_ACCESS).orEmpty()
-        val refresh = secureStore.getString(KEY_REFRESH).orEmpty()
-        val uid = secureStore.getString(KEY_UID).orEmpty()
-        val email = secureStore.getString(KEY_EMAIL).orEmpty()
-        if (access.isBlank() || uid.isBlank()) return null
-        return SupabaseSession(
-            accessToken = access,
-            refreshToken = refresh,
-            expiresAtEpochSec = secureStore.getLong(KEY_EXPIRES, 0L),
-            userId = uid,
-            email = email,
-            emailVerified = secureStore.getString(KEY_EMAIL_VERIFIED) == "true",
-            provider = secureStore.getString(KEY_PROVIDER).orEmpty().ifBlank { "email" }
-        )
-    }
-
-    fun persistSession(session: SupabaseSession, username: String? = null, displayName: String? = null) {
-        secureStore.putString(KEY_ACCESS, session.accessToken)
-        secureStore.putString(KEY_REFRESH, session.refreshToken)
-        secureStore.putLong(KEY_EXPIRES, session.expiresAtEpochSec)
-        secureStore.putString(KEY_UID, session.userId)
-        secureStore.putString(KEY_EMAIL, session.email)
-        secureStore.putString(KEY_EMAIL_VERIFIED, session.emailVerified.toString())
-        secureStore.putString(KEY_PROVIDER, session.provider)
-        if (!username.isNullOrBlank()) secureStore.putString(KEY_USERNAME, username)
-        if (!displayName.isNullOrBlank()) secureStore.putString(KEY_DISPLAY_NAME, displayName)
-        _sessionState.value = session
-    }
-
-    fun clearSessionLocal() {
-        secureStore.clearKeys(
-            listOf(
-                KEY_ACCESS, KEY_REFRESH, KEY_UID, KEY_EMAIL,
-                KEY_EMAIL_VERIFIED, KEY_PROVIDER, KEY_DISPLAY_NAME,
-                KEY_USERNAME, KEY_PKCE_VERIFIER, KEY_PKCE_PROVIDER
-            )
-        )
-        secureStore.putLong(KEY_EXPIRES, 0L)
-        _sessionState.value = null
-    }
-
-    suspend fun clearSession() {
-        val token = getCurrentSupabaseSession()?.accessToken
-        if (!token.isNullOrBlank() && isBackendConfigured()) {
-            apiClient.logout(token)
-        }
-        clearSessionLocal()
-    }
-
-    suspend fun ensureValidAccessToken(): String? {
-        val current = getCurrentSupabaseSession() ?: return null
-        val nowSec = System.currentTimeMillis() / 1000L
-        if (current.expiresAtEpochSec > nowSec + 60L) {
-            return current.accessToken
-        }
-        if (current.refreshToken.isBlank()) return current.accessToken
-        return when (val refreshed = apiClient.refreshSession(current.refreshToken)) {
-            is ApiOutcome.Success -> {
-                persistSession(refreshed.data)
-                refreshed.data.accessToken
-            }
-            is ApiOutcome.Failure -> {
-                if (refreshed.isNetworkError) {
-                    current.accessToken
-                } else {
-                    if (refreshed.code == 400 || refreshed.code == 401) {
-                        clearSessionLocal()
-                    }
-                    null
-                }
-            }
-        }
-    }
-
-    fun validatePasswordStrength(password: String): String? {
-        if (password.length < 8) return "Password must be at least 8 characters long."
-        val hasLetter = password.any { it.isLetter() }
-        val hasDigit = password.any { it.isDigit() }
-        if (!hasLetter || !hasDigit) {
-            return "Password must include at least one letter and one number."
-        }
-        return null
+    fun cacheProfileIdentity(username: String, displayName: String) {
+        if (username.isNotBlank()) secureStore.putString(KEY_USERNAME, username)
+        if (displayName.isNotBlank()) secureStore.putString(KEY_DISPLAY_NAME, displayName)
+        refreshSessionState()
     }
 
     fun validateUsername(raw: String): String? {
@@ -219,288 +205,121 @@ class SwiftAuthManager(
         return null
     }
 
-    suspend fun startEmailSignup(
-        username: String,
-        email: String,
-        password: String,
-        confirmPassword: String
-    ): AuthFlowOutcome {
-        val cleanUser = username.trim()
-        val cleanEmail = email.trim().lowercase()
-
-        validateUsername(cleanUser)?.let { return AuthFlowOutcome.Error(it) }
-        if (cleanEmail.isBlank() || !Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches()) {
-            return AuthFlowOutcome.Error("Please enter a valid email address.")
-        }
-        validatePasswordStrength(password)?.let { return AuthFlowOutcome.Error(it) }
-        if (password != confirmPassword) {
-            return AuthFlowOutcome.Error("Passwords do not match.")
-        }
-
-        // Check username uniqueness server-side first
-        when (val avail = apiClient.checkUsernameAvailable(cleanUser)) {
-            is ApiOutcome.Failure -> return AuthFlowOutcome.Error(avail.message, avail.isRateLimited)
-            is ApiOutcome.Success -> if (!avail.data) {
-                return AuthFlowOutcome.Error("Username @$cleanUser is already taken.")
-            }
-        }
-
-        return when (val signup = apiClient.signUpWithEmailOtp(cleanEmail, password, cleanUser, cleanUser)) {
-            is ApiOutcome.Failure -> AuthFlowOutcome.Error(signup.message, signup.isRateLimited)
-            is ApiOutcome.Success -> {
-                markOtpSentNow()
-                AuthFlowOutcome.NeedsOtpVerification(
-                    challenge = PendingOtpChallenge(
-                        email = cleanEmail,
-                        purpose = OtpPurpose.SIGNUP,
-                        pendingUsername = cleanUser,
-                        pendingDisplayName = cleanUser
-                    ),
-                    message = "Verification code sent to $cleanEmail. Check your inbox."
-                )
-            }
-        }
-    }
-
-    suspend fun startEmailOrUsernameLogin(
-        identifier: String,
-        password: String
-    ): AuthFlowOutcome {
-        val cleanId = identifier.trim()
-        if (cleanId.isBlank()) return AuthFlowOutcome.Error("Enter your username or email address.")
-        if (password.isBlank()) return AuthFlowOutcome.Error("Enter your password.")
-
-        // Resolve username -> email securely on server via RPC
-        val resolvedEmail = if (cleanId.contains("@")) {
-            cleanId.lowercase()
-        } else {
-            when (val lookup = apiClient.lookupLoginEmail(cleanId)) {
-                is ApiOutcome.Failure -> return AuthFlowOutcome.Error(lookup.message)
-                is ApiOutcome.Success -> lookup.data
-                    ?: return AuthFlowOutcome.Error("No account found for username @$cleanId.")
-            }
-        }
-
-        // Step 1: Validate password strictly against Supabase Auth
-        when (val pwdOutcome = apiClient.signInWithPassword(resolvedEmail, password)) {
-            is ApiOutcome.Failure -> return AuthFlowOutcome.Error(pwdOutcome.message, pwdOutcome.isRateLimited)
-            is ApiOutcome.Success -> {
-                // Step 2: Require genuine server email OTP confirmation before granting full session
-                apiClient.logout(pwdOutcome.data.accessToken)
-            }
-        }
-
-        return when (val otpDispatch = apiClient.sendLoginEmailOtp(resolvedEmail)) {
-            is ApiOutcome.Failure -> AuthFlowOutcome.Error(otpDispatch.message, otpDispatch.isRateLimited)
-            is ApiOutcome.Success -> {
-                markOtpSentNow()
-                AuthFlowOutcome.NeedsOtpVerification(
-                    challenge = PendingOtpChallenge(
-                        email = resolvedEmail,
-                        purpose = OtpPurpose.LOGIN_MFA
-                    ),
-                    message = "Security code sent to $resolvedEmail. Enter it to finish signing in."
-                )
-            }
-        }
-    }
-
-    suspend fun verifyOtpAndComplete(
-        challenge: PendingOtpChallenge,
-        code: String
-    ): AuthFlowOutcome {
-        val cleanCode = code.trim()
-        if (cleanCode.length != 6 || !cleanCode.all { it.isDigit() }) {
-            return AuthFlowOutcome.Error("Enter the 6-digit verification code from your email.")
-        }
-
-        val verifyOutcome = apiClient.verifyEmailOtp(
-            email = challenge.email,
-            token = cleanCode,
-            type = challenge.purpose.supabaseType
-        )
-        val session = when (verifyOutcome) {
-            is ApiOutcome.Failure -> return AuthFlowOutcome.Error(verifyOutcome.message, verifyOutcome.isRateLimited)
-            is ApiOutcome.Success -> verifyOutcome.data
-        }
-
-        persistSession(session)
-
-        return when (challenge.purpose) {
-            OtpPurpose.SIGNUP -> {
-                val created = apiClient.createInitialProfile(
-                    accessToken = session.accessToken,
-                    username = challenge.pendingUsername.ifBlank {
-                        session.email.substringBefore("@").replace(Regex("[^a-zA-Z0-9_]"), "_").take(20)
-                    },
-                    displayName = challenge.pendingDisplayName.ifBlank { challenge.pendingUsername },
-                    builtinAvatarId = "neural_core",
-                    avatarUrl = null,
-                    avatarType = "builtin"
-                )
-                when (created) {
-                    is ApiOutcome.Success -> {
-                        persistSession(session, created.data.username, created.data.displayName)
-                        AuthFlowOutcome.Authenticated(
-                            session = session,
-                            profile = created.data,
-                            isNewUser = true,
-                            message = "Welcome to SWIFT, @${created.data.username}!"
-                        )
-                    }
-                    is ApiOutcome.Failure -> AuthFlowOutcome.Error(created.message)
-                }
-            }
-            OtpPurpose.LOGIN_MFA -> {
-                when (val prof = apiClient.fetchProfile(session.accessToken, session.userId)) {
-                    is ApiOutcome.Success -> {
-                        val p = prof.data
-                        if (p == null) {
-                            AuthFlowOutcome.NeedsGoogleProfileSetup(
-                                session = session,
-                                suggestedDisplayName = session.email.substringBefore("@"),
-                                suggestedEmail = session.email
-                            )
-                        } else {
-                            persistSession(session, p.username, p.displayName)
-                            AuthFlowOutcome.Authenticated(
-                                session = session,
-                                profile = p,
-                                isNewUser = false,
-                                message = "Welcome back, @${p.username}!"
-                            )
-                        }
-                    }
-                    is ApiOutcome.Failure -> AuthFlowOutcome.Error(prof.message)
-                }
-            }
-            OtpPurpose.EMAIL_CHANGE -> {
-                persistSession(session)
-                AuthFlowOutcome.MessageSuccess("Email address updated and verified.")
-            }
-            OtpPurpose.RECOVERY -> {
-                AuthFlowOutcome.MessageSuccess("Recovery verified. Set your new password below.")
-            }
-        }
-    }
-
-    fun getRemainingResendCooldownSeconds(): Int {
-        val last = secureStore.getLong(KEY_LAST_OTP_RESEND, 0L)
-        val elapsedSec = ((System.currentTimeMillis() - last) / 1000L).toInt()
-        return (OTP_COOLDOWN_SECONDS - elapsedSec).coerceAtLeast(0)
-    }
-
-    private fun markOtpSentNow() {
-        secureStore.putLong(KEY_LAST_OTP_RESEND, System.currentTimeMillis())
-    }
-
-    suspend fun resendOtp(challenge: PendingOtpChallenge): AuthFlowOutcome {
-        val remaining = getRemainingResendCooldownSeconds()
-        if (remaining > 0) {
-            return AuthFlowOutcome.Error("Please wait ${remaining}s before requesting another code.", isRateLimited = true)
-        }
-        val outcome = when (challenge.purpose) {
-            OtpPurpose.SIGNUP -> apiClient.resendOtp(challenge.email, "signup")
-            OtpPurpose.LOGIN_MFA -> apiClient.sendLoginEmailOtp(challenge.email)
-            OtpPurpose.RECOVERY -> apiClient.sendRecoveryOtp(challenge.email)
-            OtpPurpose.EMAIL_CHANGE -> apiClient.resendOtp(challenge.email, "email_change")
-        }
-        return when (outcome) {
-            is ApiOutcome.Success -> {
-                markOtpSentNow()
-                AuthFlowOutcome.MessageSuccess("A fresh code was sent to ${challenge.email}.")
-            }
-            is ApiOutcome.Failure -> AuthFlowOutcome.Error(outcome.message, outcome.isRateLimited)
-        }
-    }
-
     suspend fun completeGoogleIdTokenSignIn(
         idToken: String,
-        rawNonce: String? = null,
         displayNameHint: String = "SWIFT User"
     ): AuthFlowOutcome {
-        val outcome = apiClient.signInWithGoogleIdToken(idToken, rawNonce)
-        val session = when (outcome) {
-            is ApiOutcome.Failure -> return AuthFlowOutcome.Error(outcome.message, outcome.isRateLimited)
-            is ApiOutcome.Success -> outcome.data
+        if (idToken.isBlank()) {
+            return AuthFlowOutcome.Error("Google sign-in returned an empty ID token.")
         }
-        return finishExternalOAuthSession(session, displayNameHint)
-    }
+        return try {
+            val cred = GoogleAuthProvider.getCredential(idToken, null)
+            val result = firebaseAuth.signInWithCredential(cred).await()
+            val firebaseUser = result.user
+                ?: return AuthFlowOutcome.Error("Google sign-in completed without a Firebase user.")
 
-    fun buildGoogleOAuthPkceUrl(): String? {
-        val verifier = SupabaseApiClient.generatePkceVerifier()
-        secureStore.putString(KEY_PKCE_VERIFIER, verifier)
-        secureStore.putString(KEY_PKCE_PROVIDER, "google")
-        return apiClient.buildOAuthPkceUrl(
-            provider = "google",
-            codeVerifier = verifier,
-            scopes = "email profile"
-        )
-    }
+            SwiftAuthDiagnostics.record(
+                stage = AuthDiagStage.FIREBASE_AUTH,
+                success = true,
+                detail = "Firebase Auth signed in with Google credential"
+            )
 
-    fun buildConnectedProviderOAuthUrl(provider: String, scopes: String? = null): String? {
-        val verifier = SupabaseApiClient.generatePkceVerifier()
-        secureStore.putString(KEY_PKCE_VERIFIER, verifier)
-        secureStore.putString(KEY_PKCE_PROVIDER, provider)
-        return apiClient.buildOAuthPkceUrl(
-            provider = provider,
-            codeVerifier = verifier,
-            scopes = scopes
-        )
-    }
-
-    suspend fun handleDeepLinkCallback(uri: Uri): Pair<String, AuthFlowOutcome>? {
-        if (uri.scheme != "swift" || uri.host != "auth") return null
-        val errDesc = uri.getQueryParameter("error_description") ?: uri.getQueryParameter("error")
-        val targetProvider = secureStore.getString(KEY_PKCE_PROVIDER).orEmpty().ifBlank { "google" }
-        if (!errDesc.isNullOrBlank()) {
-            secureStore.remove(KEY_PKCE_VERIFIER)
-            secureStore.remove(KEY_PKCE_PROVIDER)
-            return Pair(targetProvider, AuthFlowOutcome.Error(errDesc))
-        }
-        val code = uri.getQueryParameter("code").orEmpty()
-        val verifier = secureStore.getString(KEY_PKCE_VERIFIER).orEmpty()
-        secureStore.remove(KEY_PKCE_VERIFIER)
-        secureStore.remove(KEY_PKCE_PROVIDER)
-
-        if (code.isBlank() || verifier.isBlank()) {
-            return Pair(targetProvider, AuthFlowOutcome.Error("Missing OAuth authorization code."))
-        }
-        val exchanged = apiClient.exchangePkceCode(code, verifier)
-        return when (exchanged) {
-            is ApiOutcome.Failure -> Pair(targetProvider, AuthFlowOutcome.Error(exchanged.message))
-            is ApiOutcome.Success -> {
-                val res = finishExternalOAuthSession(exchanged.data, exchanged.data.email.substringBefore("@"))
-                Pair(targetProvider, res)
-            }
+            resolveProfileAfterFirebaseSignIn(firebaseUser, displayNameHint)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            SwiftAuthDiagnostics.record(
+                stage = AuthDiagStage.FIREBASE_AUTH,
+                success = false,
+                errorCategory = e.javaClass.simpleName,
+                detail = e.message ?: "Firebase Google sign-in failed"
+            )
+            AuthFlowOutcome.Error("Google sign-in failed: ${e.message ?: "Please try again."}")
         }
     }
 
-    private suspend fun finishExternalOAuthSession(
-        session: SupabaseSession,
-        displayNameHint: String
+    suspend fun resolveProfileAfterFirebaseSignIn(
+        firebaseUser: FirebaseUser,
+        displayNameHint: String = "SWIFT User"
     ): AuthFlowOutcome {
-        persistSession(session)
-        return when (val prof = apiClient.fetchProfile(session.accessToken, session.userId)) {
-            is ApiOutcome.Failure -> AuthFlowOutcome.Error(prof.message)
-            is ApiOutcome.Success -> {
-                val existing = prof.data
-                if (existing == null) {
-                    AuthFlowOutcome.NeedsGoogleProfileSetup(
-                        session = session,
-                        suggestedDisplayName = displayNameHint.ifBlank { session.email.substringBefore("@") },
-                        suggestedEmail = session.email
-                    )
-                } else {
-                    persistSession(session, existing.username, existing.displayName)
-                    AuthFlowOutcome.Authenticated(
-                        session = session,
-                        profile = existing,
-                        isNewUser = false,
-                        message = "Signed in as @${existing.username}"
-                    )
-                }
+        val path = "users/${firebaseUser.uid}"
+        return try {
+            val snap = firestore.collection("users").document(firebaseUser.uid).get().await()
+            if (!snap.exists()) {
+                val session = buildSession(
+                    firebaseUser,
+                    displayNameOverride = firebaseUser.displayName ?: displayNameHint
+                )
+                _sessionState.value = session
+                SwiftAuthDiagnostics.record(
+                    stage = AuthDiagStage.PROFILE_FETCH,
+                    success = true,
+                    detail = "New Google user detected; routing to SWIFT profile & @username setup"
+                )
+                AuthFlowOutcome.NeedsGoogleProfileSetup(
+                    session = session,
+                    suggestedDisplayName = firebaseUser.displayName
+                        ?.takeIf { it.isNotBlank() }
+                        ?: displayNameHint.ifBlank { firebaseUser.email?.substringBefore("@").orEmpty() },
+                    suggestedEmail = firebaseUser.email.orEmpty()
+                )
+            } else {
+                val profile = snapshotToSwiftProfile(snap, firebaseUser)
+                cacheProfileIdentity(profile.username, profile.displayName)
+                val session = buildSession(firebaseUser, profile.username, profile.displayName)
+                _sessionState.value = session
+                SwiftAuthDiagnostics.record(
+                    stage = AuthDiagStage.PROFILE_FETCH,
+                    success = true,
+                    detail = "Loaded existing Firestore profile for @${profile.username}"
+                )
+                AuthFlowOutcome.Authenticated(
+                    session = session,
+                    profile = profile,
+                    isNewUser = false,
+                    message = "Signed in as @${profile.username}"
+                )
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, path)
+            SwiftAuthDiagnostics.record(
+                stage = AuthDiagStage.PROFILE_FETCH,
+                success = false,
+                errorCategory = e.javaClass.simpleName,
+                detail = e.message ?: "Failed to load user profile from Firestore"
+            )
+            AuthFlowOutcome.Error("Could not reach Cloud Firestore: ${e.message ?: "Network error"}")
+        }
+    }
+
+    suspend fun checkUsernameAvailable(username: String): Result<Boolean> {
+        val clean = username.trim()
+        validateUsername(clean)?.let { return Result.failure(IllegalArgumentException(it)) }
+        firebaseAuth.currentUser ?: return Result.failure(IllegalStateException("Sign in with Google first."))
+        val lower = clean.lowercase()
+        val path = "usernames/$lower"
+        return try {
+            val snap = firestore.collection("usernames").document(lower).get().await()
+            val available = !snap.exists() || snap.getString("userId") == firebaseAuth.currentUser?.uid
+            SwiftAuthDiagnostics.record(
+                stage = AuthDiagStage.USERNAME_CHECK,
+                success = true,
+                detail = "Checked @$clean availability -> available=$available"
+            )
+            Result.success(available)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, path)
+            SwiftAuthDiagnostics.record(
+                stage = AuthDiagStage.USERNAME_CHECK,
+                success = false,
+                errorCategory = e.javaClass.simpleName,
+                detail = e.message ?: "Username check failed"
+            )
+            Result.failure(e)
         }
     }
 
@@ -510,148 +329,331 @@ class SwiftAuthManager(
         builtinAvatarId: String,
         pendingCustomAvatarBytes: ByteArray? = null
     ): AuthFlowOutcome {
-        val session = getCurrentSupabaseSession()
+        val user = firebaseAuth.currentUser
             ?: return AuthFlowOutcome.Error("Your Google sign-in session expired. Please sign in again.")
+
         val cleanUser = username.trim()
         validateUsername(cleanUser)?.let { return AuthFlowOutcome.Error(it) }
-
-        when (val avail = apiClient.checkUsernameAvailable(cleanUser)) {
-            is ApiOutcome.Failure -> return AuthFlowOutcome.Error(avail.message)
-            is ApiOutcome.Success -> if (!avail.data) {
-                return AuthFlowOutcome.Error("Username @$cleanUser is already taken.")
-            }
-        }
+        val lowerUser = cleanUser.lowercase()
+        val cleanDisplay = displayName.trim().ifBlank { cleanUser }.take(60)
+        val email = user.email.orEmpty().ifBlank { "${user.uid}@google.user" }
 
         var avatarType = "builtin"
-        var uploadedUrl: String? = null
-        if (pendingCustomAvatarBytes != null) {
-            when (val up = apiClient.uploadAvatarBytes(session.accessToken, session.userId, pendingCustomAvatarBytes)) {
-                is ApiOutcome.Success -> {
-                    avatarType = "custom"
-                    uploadedUrl = up.data
+        var thumbnailBase64: String? = null
+        if (pendingCustomAvatarBytes != null && pendingCustomAvatarBytes.isNotEmpty()) {
+            SwiftAvatarManager.saveLocalAvatarBytes(context, user.uid, pendingCustomAvatarBytes)
+            thumbnailBase64 = SwiftAvatarManager.encodeThumbnailBase64(pendingCustomAvatarBytes)
+            avatarType = "custom"
+        }
+
+        val userDocRef = firestore.collection("users").document(user.uid)
+        val claimDocRef = firestore.collection("usernames").document(lowerUser)
+
+        val defaultPriv = SwiftPrivacySettings()
+        val defaultVoice = SwiftVoicePreferences()
+
+        val initialUserMap = mutableMapOf<String, Any?>(
+            "userId" to user.uid,
+            "name" to cleanDisplay,
+            "displayName" to cleanDisplay,
+            "username" to cleanUser,
+            "email" to email,
+            "emailVerified" to user.isEmailVerified,
+            "bio" to "Using SWIFT AI on Android",
+            "avatarType" to avatarType,
+            "builtinAvatarId" to builtinAvatarId,
+            "avatarDataBase64" to thumbnailBase64,
+            "avatarBgHex" to "#1E293B",
+            "avatarAccentHex" to "#38BDF8",
+            "avatarDecoration" to "Pulse Ring",
+            "profileTheme" to "Midnight Slate",
+            "theme" to "dark",
+            "reducedMotion" to false,
+            "aiModel" to "gemini-2.5-flash",
+            "voiceProvider" to defaultVoice.provider,
+            "voiceId" to defaultVoice.voiceId,
+            "voiceName" to defaultVoice.voiceName,
+            "voiceGender" to defaultVoice.gender,
+            "voiceStyle" to defaultVoice.style,
+            "voiceSpeed" to defaultVoice.speed.toDouble(),
+            "voicePitch" to defaultVoice.pitch.toDouble(),
+            "voiceVolume" to defaultVoice.volume.toDouble(),
+            "voiceLanguage" to defaultVoice.languageCode,
+            "voiceAccent" to defaultVoice.accentLabel,
+            "elevenLabsVoiceId" to defaultVoice.elevenLabsVoiceId,
+            "privacyProfileVisibility" to defaultPriv.profileVisibility,
+            "privacyShowStats" to defaultPriv.showStats,
+            "privacyShowBio" to defaultPriv.showBio,
+            "privacyChatHistoryCloudSync" to defaultPriv.chatHistoryCloudSync,
+            "privacySaveMemory" to defaultPriv.saveLongTermMemory,
+            "privacyAllowDiagnostics" to defaultPriv.allowDiagnostics,
+            "commandsCount" to 0L,
+            "conversationCount" to 0L,
+            "messageCount" to 0L,
+            "activityCount" to 0L,
+            "daysActive" to 0L,
+            "hoursSaved" to 0.0,
+            "dailyCommands" to 0L,
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        ).filterValues { it != null }
+
+        return try {
+            firestore.runTransaction { tx ->
+                val claimSnap = tx.get(claimDocRef)
+                if (claimSnap.exists() && claimSnap.getString("userId") != user.uid) {
+                    throw UsernameAlreadyClaimedException(cleanUser)
                 }
-                is ApiOutcome.Failure -> return AuthFlowOutcome.Error(up.message)
-            }
-        }
+                if (!claimSnap.exists()) {
+                    tx.set(
+                        claimDocRef,
+                        mapOf(
+                            "userId" to user.uid,
+                            "username" to cleanUser,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                tx.set(userDocRef, initialUserMap)
+            }.await()
 
-        return when (
-            val created = apiClient.createInitialProfile(
-                accessToken = session.accessToken,
+            val now = System.currentTimeMillis()
+            val profile = SwiftUserProfile(
+                userId = user.uid,
                 username = cleanUser,
-                displayName = displayName.trim().ifBlank { cleanUser },
+                displayName = cleanDisplay,
+                email = email,
+                emailVerified = user.isEmailVerified,
+                bio = "Using SWIFT AI on Android",
+                avatarType = avatarType,
                 builtinAvatarId = builtinAvatarId,
-                avatarUrl = uploadedUrl,
-                avatarType = avatarType
+                createdAt = now,
+                updatedAt = now
             )
-        ) {
-            is ApiOutcome.Failure -> AuthFlowOutcome.Error(created.message)
-            is ApiOutcome.Success -> {
-                persistSession(session, created.data.username, created.data.displayName)
-                AuthFlowOutcome.Authenticated(
-                    session = session,
-                    profile = created.data,
-                    isNewUser = true,
-                    message = "Welcome to SWIFT, @${created.data.username}!"
+
+            roomDb.accountDao().upsertProfile(
+                CachedProfileEntity(
+                    userId = profile.userId,
+                    username = profile.username,
+                    displayName = profile.displayName,
+                    email = profile.email,
+                    emailVerified = profile.emailVerified,
+                    bio = profile.bio,
+                    avatarType = profile.avatarType,
+                    builtinAvatarId = profile.builtinAvatarId,
+                    avatarUrl = null,
+                    avatarBgHex = profile.avatarBgHex,
+                    avatarAccentHex = profile.avatarAccentHex,
+                    avatarDecoration = profile.avatarDecoration,
+                    profileTheme = profile.profileTheme,
+                    lastUsernameChangeAt = null,
+                    createdAt = now,
+                    updatedAt = now
                 )
-            }
-        }
-    }
-
-    suspend fun sendPasswordReset(email: String): AuthFlowOutcome {
-        val clean = email.trim().lowercase()
-        if (clean.isBlank() || !Patterns.EMAIL_ADDRESS.matcher(clean).matches()) {
-            return AuthFlowOutcome.Error("Enter the email address associated with your account.")
-        }
-        return when (val outcome = apiClient.sendRecoveryOtp(clean)) {
-            is ApiOutcome.Success -> {
-                markOtpSentNow()
-                AuthFlowOutcome.NeedsOtpVerification(
-                    challenge = PendingOtpChallenge(email = clean, purpose = OtpPurpose.RECOVERY),
-                    message = "Password recovery code sent to $clean."
-                )
-            }
-            is ApiOutcome.Failure -> AuthFlowOutcome.Error(outcome.message, outcome.isRateLimited)
-        }
-    }
-
-    suspend fun verifyRecoveryAndSetPassword(
-        email: String,
-        code: String,
-        newPassword: String,
-        confirmPassword: String
-    ): AuthFlowOutcome {
-        validatePasswordStrength(newPassword)?.let { return AuthFlowOutcome.Error(it) }
-        if (newPassword != confirmPassword) return AuthFlowOutcome.Error("Passwords do not match.")
-        val cleanCode = code.trim()
-        if (cleanCode.length != 6 || !cleanCode.all { it.isDigit() }) {
-            return AuthFlowOutcome.Error("Enter the 6-digit recovery code sent to $email.")
-        }
-        val session = when (val v = apiClient.verifyEmailOtp(email.trim().lowercase(), cleanCode, "recovery")) {
-            is ApiOutcome.Failure -> return AuthFlowOutcome.Error(v.message)
-            is ApiOutcome.Success -> v.data
-        }
-        return when (val upd = apiClient.updateAuthUser(session.accessToken, newPassword = newPassword)) {
-            is ApiOutcome.Failure -> AuthFlowOutcome.Error(upd.message)
-            is ApiOutcome.Success -> {
-                apiClient.logout(session.accessToken)
-                AuthFlowOutcome.MessageSuccess("Password updated successfully. You can now log in.")
-            }
-        }
-    }
-
-    suspend fun changePassword(
-        currentPassword: String,
-        newPassword: String,
-        confirmPassword: String
-    ): AuthFlowOutcome {
-        val session = getCurrentSupabaseSession()
-            ?: return AuthFlowOutcome.Error("You must be signed in to change your password.")
-        if (currentPassword.isBlank()) return AuthFlowOutcome.Error("Enter your current password.")
-        validatePasswordStrength(newPassword)?.let { return AuthFlowOutcome.Error(it) }
-        if (newPassword != confirmPassword) return AuthFlowOutcome.Error("New passwords do not match.")
-
-        // Re-authenticate with current password first
-        when (val verify = apiClient.signInWithPassword(session.email, currentPassword)) {
-            is ApiOutcome.Failure -> return AuthFlowOutcome.Error("Current password is incorrect.")
-            is ApiOutcome.Success -> persistSession(verify.data)
-        }
-        val freshToken = ensureValidAccessToken()
-            ?: return AuthFlowOutcome.Error("Session expired. Log in again.")
-        return when (val res = apiClient.updateAuthUser(freshToken, newPassword = newPassword)) {
-            is ApiOutcome.Success -> AuthFlowOutcome.MessageSuccess("Password updated successfully.")
-            is ApiOutcome.Failure -> AuthFlowOutcome.Error(res.message)
-        }
-    }
-
-    suspend fun requestEmailChange(newEmail: String): AuthFlowOutcome {
-        val clean = newEmail.trim().lowercase()
-        if (!Patterns.EMAIL_ADDRESS.matcher(clean).matches()) {
-            return AuthFlowOutcome.Error("Please enter a valid email address.")
-        }
-        val token = ensureValidAccessToken() ?: return AuthFlowOutcome.Error("Session expired. Log in again.")
-        return when (val res = apiClient.updateAuthUser(token, newEmail = clean)) {
-            is ApiOutcome.Success -> AuthFlowOutcome.NeedsOtpVerification(
-                challenge = PendingOtpChallenge(email = clean, purpose = OtpPurpose.EMAIL_CHANGE),
-                message = "Verification code sent to $clean to confirm your new email."
             )
-            is ApiOutcome.Failure -> AuthFlowOutcome.Error(res.message)
+            roomDb.accountDao().upsertStats(
+                CachedStatsEntity(
+                    userId = user.uid,
+                    commandsCount = 0L,
+                    conversationCount = 0L,
+                    messageCount = 0L,
+                    activityCount = 0L,
+                    daysActive = 0L,
+                    hoursSaved = 0.0,
+                    dailyCommands = 0L,
+                    statsResetAt = null,
+                    updatedAt = now
+                )
+            )
+            roomDb.accountDao().upsertPreferences(
+                CachedPreferencesEntity(
+                    userId = user.uid,
+                    themeMode = "dark",
+                    reducedMotion = false,
+                    privacyProfileVisibility = defaultPriv.profileVisibility,
+                    privacyShowStats = defaultPriv.showStats,
+                    privacyShowBio = defaultPriv.showBio,
+                    privacyChatHistoryCloudSync = defaultPriv.chatHistoryCloudSync,
+                    privacySaveMemory = defaultPriv.saveLongTermMemory,
+                    privacyAllowDiagnostics = defaultPriv.allowDiagnostics,
+                    voiceProvider = defaultVoice.provider,
+                    voiceId = defaultVoice.voiceId,
+                    voiceName = defaultVoice.voiceName,
+                    voiceGender = defaultVoice.gender,
+                    voiceStyle = defaultVoice.style,
+                    voiceSpeed = defaultVoice.speed,
+                    voicePitch = defaultVoice.pitch,
+                    voiceVolume = defaultVoice.volume,
+                    voiceLanguage = defaultVoice.languageCode,
+                    voiceAccent = defaultVoice.accentLabel,
+                    elevenLabsVoiceId = defaultVoice.elevenLabsVoiceId,
+                    updatedAt = now
+                )
+            )
+
+            cacheProfileIdentity(cleanUser, cleanDisplay)
+            val session = buildSession(user, cleanUser, cleanDisplay)
+            _sessionState.value = session
+            SwiftAuthDiagnostics.record(
+                stage = AuthDiagStage.PROFILE_CREATE,
+                success = true,
+                detail = "Created Firestore profile and reserved @$cleanUser"
+            )
+            AuthFlowOutcome.Authenticated(
+                session = session,
+                profile = profile,
+                isNewUser = true,
+                message = "Welcome to SWIFT, @$cleanUser!"
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: UsernameAlreadyClaimedException) {
+            AuthFlowOutcome.Error(e.message ?: "Username @$cleanUser is already taken.")
+        } catch (e: FirebaseFirestoreException) {
+            handleFirestoreError(e, OperationType.CREATE, userDocRef.path)
+            val msg = if (e.code == FirebaseFirestoreException.Code.ALREADY_EXISTS ||
+                e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
+            ) {
+                "Could not claim @$cleanUser right now (${e.code.name}). Try another username."
+            } else {
+                "Firestore error creating profile: ${e.message ?: e.code.name}"
+            }
+            SwiftAuthDiagnostics.record(
+                stage = AuthDiagStage.PROFILE_CREATE,
+                success = false,
+                errorCategory = e.code.name,
+                detail = msg
+            )
+            AuthFlowOutcome.Error(msg)
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, userDocRef.path)
+            SwiftAuthDiagnostics.record(
+                stage = AuthDiagStage.PROFILE_CREATE,
+                success = false,
+                errorCategory = e.javaClass.simpleName,
+                detail = e.message ?: "Failed to create profile"
+            )
+            AuthFlowOutcome.Error("Failed to create profile: ${e.message ?: "Please try again."}")
         }
+    }
+
+    fun clearSessionLocal() {
+        secureStore.clearKeys(listOf(KEY_USERNAME, KEY_DISPLAY_NAME))
+        _sessionState.value = null
+    }
+
+    suspend fun clearSession(onCredentialCleared: suspend () -> Unit = {}) {
+        try {
+            onCredentialCleared()
+        } catch (e: Exception) {
+            Log.w(TAG, "CredentialManager clear state note: ${e.message}")
+        }
+        try {
+            firebaseAuth.signOut()
+        } catch (_: Exception) {
+        }
+        clearSessionLocal()
+        SwiftAuthDiagnostics.record(AuthDiagStage.LOGOUT, true, detail = "Signed out of Firebase Auth")
     }
 
     suspend fun permanentlyDeleteAccount(): AuthFlowOutcome {
-        val session = getCurrentSupabaseSession()
+        val user = firebaseAuth.currentUser
             ?: return AuthFlowOutcome.Error("No active account session.")
-        val token = ensureValidAccessToken() ?: session.accessToken
-        val res = apiClient.deleteMyAccount(token)
-        if (res is ApiOutcome.Failure) {
-            return AuthFlowOutcome.Error(res.message)
+        val uid = user.uid
+        val userRef = firestore.collection("users").document(uid)
+
+        return try {
+            val userSnap = userRef.get().await()
+            val claimedUsername = userSnap.getString("username")?.trim()?.lowercase().orEmpty()
+            if (claimedUsername.isNotBlank()) {
+                val claimRef = firestore.collection("usernames").document(claimedUsername)
+                val claimSnap = claimRef.get().await()
+                if (claimSnap.exists() && claimSnap.getString("userId") == uid) {
+                    claimRef.delete().await()
+                }
+            }
+
+            // Delete user-owned Firestore subcollections
+            val subcollections = listOf(
+                "notes", "logs", "voiceQueries", "quickActions",
+                "conversations", "messages", "memories", "connections"
+            )
+            for (col in subcollections) {
+                val docs = userRef.collection(col).get().await()
+                if (!docs.isEmpty) {
+                    val batch = firestore.batch()
+                    docs.documents.forEach { batch.delete(it.reference) }
+                    batch.commit().await()
+                }
+            }
+            if (userSnap.exists()) {
+                userRef.delete().await()
+            }
+
+            // Delete Firebase Auth user record
+            user.delete().await()
+
+            // Wipe local Room & caches
+            roomDb.wipeUser(uid)
+            com.example.data.memory.SwiftMemoryManager.wipeUser(context, uid)
+            File(context.filesDir, "avatars/$uid").deleteRecursively()
+            File(context.filesDir, "swift_chat_threads_$uid.json").delete()
+            clearSessionLocal()
+
+            SwiftAuthDiagnostics.record(
+                stage = AuthDiagStage.ACCOUNT_DELETE,
+                success = true,
+                detail = "Deleted Firebase Auth user and Firestore workspace"
+            )
+            AuthFlowOutcome.MessageSuccess("Your account and all cloud data have been permanently deleted.")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: FirebaseAuthRecentLoginRequiredException) {
+            AuthFlowOutcome.Error(
+                "For your security, sign out and sign back in with Google right before deleting your account."
+            )
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, userRef.path)
+            SwiftAuthDiagnostics.record(
+                stage = AuthDiagStage.ACCOUNT_DELETE,
+                success = false,
+                errorCategory = e.javaClass.simpleName,
+                detail = e.message ?: "Account deletion failed"
+            )
+            AuthFlowOutcome.Error("Could not delete account: ${e.message ?: "Try again."}")
         }
-        val uid = session.userId
-        roomDb.wipeUser(uid)
-        com.example.data.memory.SwiftMemoryManager.wipeUser(context, uid)
-        File(context.filesDir, "avatars/$uid").deleteRecursively()
-        File(context.filesDir, "swift_chat_threads_$uid.json").delete()
-        clearSessionLocal()
-        return AuthFlowOutcome.MessageSuccess("Your account and all associated data have been permanently deleted.")
+    }
+
+    fun snapshotToSwiftProfile(snap: DocumentSnapshot, firebaseUser: FirebaseUser? = null): SwiftUserProfile {
+        val now = System.currentTimeMillis()
+        val createdMs = (snap.get("createdAt") as? Timestamp)?.toDate()?.time ?: now
+        val updatedMs = (snap.get("updatedAt") as? Timestamp)?.toDate()?.time ?: now
+        val lastUserChangeMs = (snap.get("lastUsernameChangeAt") as? Timestamp)?.toDate()?.time
+        val email = snap.getString("email").orEmpty().ifBlank { firebaseUser?.email.orEmpty() }
+        val username = snap.getString("username").orEmpty()
+            .ifBlank { email.substringBefore("@").replace(Regex("[^a-zA-Z0-9_]"), "_").take(20) }
+        val display = snap.getString("displayName").orEmpty()
+            .ifBlank { snap.getString("name").orEmpty() }
+            .ifBlank { firebaseUser?.displayName.orEmpty() }
+            .ifBlank { username }
+
+        return SwiftUserProfile(
+            userId = snap.getString("userId").orEmpty().ifBlank { snap.id },
+            username = username,
+            displayName = display,
+            email = email,
+            emailVerified = snap.getBoolean("emailVerified") ?: firebaseUser?.isEmailVerified ?: true,
+            bio = snap.getString("bio") ?: "Using SWIFT AI on Android",
+            avatarType = snap.getString("avatarType") ?: "builtin",
+            builtinAvatarId = snap.getString("builtinAvatarId") ?: "neural_core",
+            avatarUrl = snap.getString("avatarUrl"),
+            avatarBgHex = snap.getString("avatarBgHex") ?: "#1E293B",
+            avatarAccentHex = snap.getString("avatarAccentHex") ?: snap.getString("avatarColor") ?: "#38BDF8",
+            avatarDecoration = snap.getString("avatarDecoration") ?: "Pulse Ring",
+            profileTheme = snap.getString("profileTheme") ?: "Midnight Slate",
+            lastUsernameChangeAt = lastUserChangeMs,
+            createdAt = createdMs,
+            updatedAt = updatedMs
+        )
     }
 }

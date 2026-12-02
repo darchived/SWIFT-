@@ -28,6 +28,8 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Animation
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.DeveloperBoard
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.Folder
@@ -35,8 +37,10 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Terminal
@@ -96,8 +100,11 @@ import com.example.ui.theme.SwiftLightSurface
 import com.example.ui.theme.SwiftLightText
 import com.example.ui.theme.SwiftLightTextGrey
 import com.example.ui.theme.SwiftTextGrey
+import com.example.data.model.CloudSyncStatus
+import com.example.ui.components.RecentVoiceQueriesCard
 import com.example.ui.theme.animPopIn
 import com.example.ui.theme.btnBounce
+import com.example.ui.theme.syncPulse
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -111,6 +118,9 @@ fun HomeScreen(
     val localAvatarVersion by viewModel.localAvatarVersion.collectAsState()
     val isOverlayOn by viewModel.isOverlayRunning.collectAsState()
     val isSwiftPowerOn by viewModel.isSwiftPowerOn.collectAsState()
+    val syncState by viewModel.syncState.collectAsState()
+    val voiceQueriesState by viewModel.voiceQueriesState.collectAsState()
+    val isCloudSyncing = syncState.status == CloudSyncStatus.SYNCING
     val statusGreen = Color(0xFF22C55E)
     val statusRed = Color(0xFFEF4444)
     val powerIndicatorColor by animateColorAsState(
@@ -119,19 +129,15 @@ fun HomeScreen(
         label = "swiftPowerColor"
     )
     var hasOverlayPermission by remember { mutableStateOf(android.provider.Settings.canDrawOverlays(context)) }
-    var hasAllFilesPermission by remember {
-        mutableStateOf(
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-                android.os.Environment.isExternalStorageManager()
-            } else true
-        )
-    }
+    var hasAllFilesAccess by remember { mutableStateOf(viewModel.hasAllFilesAccess(context)) }
+    var hasNotifAccess by remember { mutableStateOf(com.example.system.SwiftNotificationListenerService.isEnabled(context)) }
+    var hasA11yAccess by remember { mutableStateOf(com.example.system.SwiftAccessibilityService.isEnabled(context)) }
 
     androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
         hasOverlayPermission = android.provider.Settings.canDrawOverlays(context)
-        hasAllFilesPermission = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-            android.os.Environment.isExternalStorageManager()
-        } else true
+        hasAllFilesAccess = viewModel.hasAllFilesAccess(context)
+        hasNotifAccess = com.example.system.SwiftNotificationListenerService.isEnabled(context)
+        hasA11yAccess = com.example.system.SwiftAccessibilityService.isEnabled(context)
         onPauseOrDispose { }
     }
 
@@ -604,6 +610,7 @@ fun HomeScreen(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
                                     .size(42.dp)
+                                    .syncPulse(isCloudSyncing)
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(if (hasOverlayPermission && isOverlayOn) statusGreen else statusRed.copy(alpha = 0.22f))
                             ) {
@@ -623,14 +630,16 @@ fun HomeScreen(
                                     color = textPrimary
                                 )
                                 Text(
-                                    text = if (!hasOverlayPermission)
+                                    text = if (isCloudSyncing)
+                                        "↻ Syncing cloud data..."
+                                    else if (!hasOverlayPermission)
                                         "⚠️ Permission needed: Turn ON 'Display over other apps'"
                                     else if (isOverlayOn)
                                         "● Green (ON) · Bubble active over all apps"
                                     else
                                         "● Red (OFF) · Tap logo or switch to show bubble",
                                     fontSize = 12.sp,
-                                    color = if (!hasOverlayPermission) Color(0xFFFBBF24) else if (isOverlayOn) statusGreen else statusRed
+                                    color = if (isCloudSyncing) Color(0xFF38BDF8) else if (!hasOverlayPermission) Color(0xFFFBBF24) else if (isOverlayOn) statusGreen else statusRed
                                 )
                             }
                         }
@@ -648,12 +657,11 @@ fun HomeScreen(
 
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    // Action buttons row: Display Over Apps Setting | All Files Access
+                    // Action buttons row: Display Over Apps | All Files Access
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        // Display Over Other Apps Settings Button
                         Button(
                             onClick = { viewModel.openOverlaySettings(context) },
                             shape = RoundedCornerShape(10.dp),
@@ -661,37 +669,92 @@ fun HomeScreen(
                                 containerColor = if (hasOverlayPermission) Color(0xFF14532D) else Color(0xFF1E2430),
                                 contentColor = if (hasOverlayPermission) Color(0xFF4ADE80) else Color.White
                             ),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .height(38.dp)
+                                .testTag("home_on_top_button")
                                 .btnBounce()
                         ) {
                             Text(
-                                text = if (hasOverlayPermission) "✓ Appear on Top" else "⚙ Display over apps",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
+                                text = if (hasOverlayPermission) "✓ On Top" else "⚙ On Top",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
                             )
                         }
 
-                        // All Files Access Button
                         Button(
-                            onClick = { viewModel.openAllFilesSettings(context) },
+                            onClick = { viewModel.openAllFilesAccessSettings(context) },
                             shape = RoundedCornerShape(10.dp),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = if (hasAllFilesPermission) Color(0xFF14532D) else Color(0xFF1E2430),
-                                contentColor = if (hasAllFilesPermission) Color(0xFF4ADE80) else Color.White
+                                containerColor = if (hasAllFilesAccess) Color(0xFF14532D) else Color(0xFF1E2430),
+                                contentColor = if (hasAllFilesAccess) Color(0xFF4ADE80) else Color.White
                             ),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .height(38.dp)
+                                .testTag("home_all_files_button")
                                 .btnBounce()
                         ) {
                             Text(
-                                text = if (hasAllFilesPermission) "✓ All Files" else "📁 Files Access",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
+                                text = if (hasAllFilesAccess) "✓ All Files" else "📁 Files",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    // Action buttons row 2: Notification & Media Session Access | Accessibility UI Control
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Button(
+                            onClick = { com.example.system.SwiftNotificationListenerService.openNotificationListenerSettings(context) },
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (hasNotifAccess) Color(0xFF14532D) else Color(0xFF1E2430),
+                                contentColor = if (hasNotifAccess) Color(0xFF4ADE80) else Color.White
+                            ),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(38.dp)
+                                .testTag("home_notif_access_button")
+                                .btnBounce()
+                        ) {
+                            Text(
+                                text = if (hasNotifAccess) "✓ Notif & Media" else "🔔 Notif Access",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+
+                        Button(
+                            onClick = { AppIntegrationManager.openAccessibilitySettings(context) },
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (hasA11yAccess) Color(0xFF14532D) else Color(0xFF1E2430),
+                                contentColor = if (hasA11yAccess) Color(0xFF4ADE80) else Color.White
+                            ),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(38.dp)
+                                .testTag("home_a11y_access_button")
+                                .btnBounce()
+                        ) {
+                            Text(
+                                text = if (hasA11yAccess) "✓ Accessibility" else "🤖 A11y Control",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
                             )
                         }
                     }
@@ -699,6 +762,55 @@ fun HomeScreen(
             }
 
             Spacer(modifier = Modifier.height(16.dp))
+
+            // SWIFT 3.0 Ecosystem Quick Grid
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                DashboardActionCard(
+                    title = "Library",
+                    subtitle = "Files, PDF & images",
+                    icon = Icons.Default.PhotoLibrary,
+                    isDark = isDark,
+                    modifier = Modifier.weight(1f),
+                    onClick = { viewModel.navigateTo(ScreenDestination.LIBRARY) }
+                )
+                DashboardActionCard(
+                    title = "Coding Studio",
+                    subtitle = "19 langs & sandbox",
+                    icon = Icons.Default.Code,
+                    isDark = isDark,
+                    modifier = Modifier.weight(1f),
+                    onClick = { viewModel.navigateTo(ScreenDestination.CODING_STUDIO) }
+                )
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                DashboardActionCard(
+                    title = "SWIFT Connect",
+                    subtitle = "Windows PC & Stream",
+                    icon = Icons.Default.Computer,
+                    isDark = isDark,
+                    modifier = Modifier.weight(1f),
+                    onClick = { viewModel.navigateTo(ScreenDestination.CONNECT_HUB) }
+                )
+                DashboardActionCard(
+                    title = "Web Research",
+                    subtitle = "Live cited answers",
+                    icon = Icons.Default.Public,
+                    isDark = isDark,
+                    modifier = Modifier.weight(1f),
+                    onClick = { viewModel.navigateTo(ScreenDestination.RESEARCH) }
+                )
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
 
             // 2x2 Grid Cards
             Row(
@@ -856,6 +968,7 @@ fun HomeScreen(
                     Box(
                         modifier = Modifier
                             .size(38.dp)
+                            .syncPulse(isCloudSyncing)
                             .clip(RoundedCornerShape(10.dp))
                             .background(Color(0xFF38BDF8).copy(alpha = 0.15f)),
                         contentAlignment = Alignment.Center
@@ -871,9 +984,9 @@ fun HomeScreen(
                             color = textPrimary
                         )
                         Text(
-                            "Customize bubble shape, colors, outline, states & HUD panel",
+                            if (isCloudSyncing) "Syncing custom bubble look & icon..." else "Customize bubble logo, custom icon upload, colors, shape & HUD",
                             fontSize = 11.sp,
-                            color = textSecondary
+                            color = if (isCloudSyncing) Color(0xFF38BDF8) else textSecondary
                         )
                     }
                     Icon(
@@ -885,7 +998,24 @@ fun HomeScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(18.dp))
+
+            // Last 10 Cloud-Synced Voice Queries
+            RecentVoiceQueriesCard(
+                state = voiceQueriesState,
+                cardBg = cardBg,
+                cardBorder = cardBorder,
+                textPrimary = textPrimary,
+                textSecondary = textSecondary,
+                onRetry = { viewModel.retryLoadVoiceQueries() },
+                onSelectQuery = { query ->
+                    viewModel.sendUserMessage(query.queryText, fromVoice = false)
+                    viewModel.navigateTo(ScreenDestination.ASSISTANT)
+                },
+                onDeleteQuery = { queryId -> viewModel.deleteVoiceQuery(queryId) }
+            )
+
+            Spacer(modifier = Modifier.height(18.dp))
 
             // Interaction Console Card
             Box(

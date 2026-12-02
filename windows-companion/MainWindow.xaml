@@ -1,0 +1,903 @@
+<Window x:Class="SwiftCompanion.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="clr-namespace:SwiftCompanion.Controls"
+        Title="SWIFT Companion"
+        Icon="Assets/swift.ico"
+        Height="860"
+        Width="1360"
+        MinHeight="680"
+        MinWidth="1040"
+        Background="{DynamicResource SwiftBgBrush}"
+        WindowStartupLocation="CenterScreen">
+
+    <Grid>
+        <!-- =============================================================== -->
+        <!-- AUTHENTICATED DESKTOP APPLICATION SHELL (Matches Android SWIFT)  -->
+        <!-- =============================================================== -->
+        <Grid x:Name="MainShellGrid" Visibility="Visible">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition x:Name="DrawerColumn" Width="252"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+
+            <!-- LEFT NAVIGATION DRAWER / RAIL -->
+            <Border Grid.Column="0"
+                    x:Name="DrawerContainer"
+                    Background="{DynamicResource SwiftSurfaceBrush}"
+                    BorderBrush="{DynamicResource SwiftBorderBrush}"
+                    BorderThickness="0,0,1,0"
+                    Padding="14,16">
+                <DockPanel LastChildFill="True">
+                    <!-- Brand Header -->
+                    <StackPanel DockPanel.Dock="Top" Margin="4,0,4,16">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Border Width="38" Height="38" CornerRadius="10" Background="#000000" BorderBrush="#38BDF8" BorderThickness="1.5" Padding="3">
+                                <Image Source="Assets/swift_logo.png" Stretch="Uniform"/>
+                            </Border>
+                            <StackPanel Margin="10,0,0,0" VerticalAlignment="Center">
+                                <TextBlock Text="SWIFT" FontSize="17" FontWeight="Bold" Foreground="{DynamicResource SwiftTextBrush}"/>
+                                <TextBlock x:Name="TxtDrawerAccountSub" Text="Desktop Companion" FontSize="11" Foreground="#38BDF8" TextTrimming="CharacterEllipsis"/>
+                            </StackPanel>
+                        </StackPanel>
+
+                        <Button x:Name="BtnNewChat"
+                                Content="+  New Session"
+                                Style="{StaticResource SwiftPrimaryBtn}"
+                                Margin="0,16,0,0"
+                                Click="OnNewChatClick"/>
+                    </StackPanel>
+
+                    <!-- Bottom System Links -->
+                    <StackPanel DockPanel.Dock="Bottom">
+                        <Separator Background="{DynamicResource SwiftBorderBrush}" Margin="4,8"/>
+                        <Button x:Name="BtnNavDiagnostics"
+                                Content="⚙  Diagnostics &amp; Logs"
+                                Style="{StaticResource SwiftNavItemBtn}"
+                                Click="OnNavClick"
+                                Tag="Diagnostics"/>
+                        <Button x:Name="BtnDrawerSignOut"
+                                Content="↪  Sign Out"
+                                Style="{StaticResource SwiftNavItemBtn}"
+                                Foreground="#EF4444"
+                                Click="OnSignOutClick"/>
+                    </StackPanel>
+
+                    <!-- Canonical App Navigation Items -->
+                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                        <StackPanel>
+                            <Button x:Name="BtnNavHome" Content="🏠  Home" Style="{StaticResource SwiftNavItemBtn}" Margin="0,2" Click="OnNavClick" Tag="Home"/>
+                            <Button x:Name="BtnNavAssistant" Content="✦  Assistant" Style="{StaticResource SwiftNavItemBtn}" Margin="0,2" Click="OnNavClick" Tag="Assistant"/>
+                            <Button x:Name="BtnNavDevices" Content="📱  My SWIFT Devices" Style="{StaticResource SwiftNavItemBtn}" Margin="0,2" Click="OnNavClick" Tag="Devices"/>
+                            <Button x:Name="BtnNavLibrary" Content="🗂  Library" Style="{StaticResource SwiftNavItemBtn}" Margin="0,2" Click="OnNavClick" Tag="Library"/>
+                            <Button x:Name="BtnNavStudio" Content="🎨  Studio" Style="{StaticResource SwiftNavItemBtn}" Margin="0,2" Click="OnNavClick" Tag="Studio"/>
+                            <Button x:Name="BtnNavProfile" Content="👤  Profile" Style="{StaticResource SwiftNavItemBtn}" Margin="0,2" Click="OnNavClick" Tag="Profile"/>
+                        </StackPanel>
+                    </ScrollViewer>
+                </DockPanel>
+            </Border>
+
+            <!-- RIGHT MAIN WORKSPACE -->
+            <Grid Grid.Column="1" Background="{DynamicResource SwiftBgBrush}">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="64"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+
+                <!-- CLEAN TOP BAR -->
+                <Border Grid.Row="0"
+                        Background="{DynamicResource SwiftBgBrush}"
+                        BorderBrush="{DynamicResource SwiftBorderBrush}"
+                        BorderThickness="0,0,0,1"
+                        Padding="18,0">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+
+                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button Content="☰"
+                                    Style="{StaticResource SwiftActionBtn}"
+                                    Padding="10,6"
+                                    Margin="0,0,12,0"
+                                    ToolTip="Toggle Navigation Rail"
+                                    Click="OnToggleDrawerClick"/>
+                            <TextBlock x:Name="TxtPageTitle"
+                                       Text="Home"
+                                       FontSize="19"
+                                       FontWeight="Bold"
+                                       Foreground="{DynamicResource SwiftTextBrush}"
+                                       VerticalAlignment="Center"/>
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                            <!-- Semantic Status Capsule -->
+                            <Border x:Name="BadgeConnectivity"
+                                    Background="#102822"
+                                    BorderBrush="#22C55E"
+                                    BorderThickness="1"
+                                    CornerRadius="999"
+                                    Padding="12,5"
+                                    Margin="0,0,8,0">
+                                <TextBlock x:Name="TxtConnectivityBadge"
+                                           Text="Synced · 0 Devices"
+                                           FontSize="11.5"
+                                           FontWeight="SemiBold"
+                                           Foreground="#E2E8F0"/>
+                            </Border>
+
+                            <Button x:Name="BtnPowerToggle"
+                                    Content="Voice ON"
+                                    Style="{StaticResource SwiftActionBtn}"
+                                    Padding="11,6"
+                                    Margin="0,0,8,0"
+                                    Click="OnTogglePowerClick"/>
+
+                            <Button x:Name="BtnToggleFloatingHud"
+                                    Content="Top HUD"
+                                    Style="{StaticResource SwiftActionBtn}"
+                                    Padding="11,6"
+                                    Margin="0,0,8,0"
+                                    Click="OnToggleFloatingHudClick"/>
+
+                            <Button x:Name="BtnThemeToggle"
+                                    Content="🌙"
+                                    Style="{StaticResource SwiftActionBtn}"
+                                    Padding="10,6"
+                                    Margin="0,0,8,0"
+                                    ToolTip="Switch Light / Dark Theme"
+                                    Click="OnToggleThemeClick"/>
+
+                            <Button x:Name="BtnTopProfile"
+                                    Background="#0F1115"
+                                    BorderBrush="#38BDF8"
+                                    BorderThickness="1.5"
+                                    Width="36" Height="36"
+                                    Cursor="Hand"
+                                    Click="OnNavClick"
+                                    Tag="Profile">
+                                <Button.Template>
+                                    <ControlTemplate TargetType="Button">
+                                        <Border Background="{TemplateBinding Background}"
+                                                BorderBrush="{TemplateBinding BorderBrush}"
+                                                BorderThickness="{TemplateBinding BorderThickness}"
+                                                CornerRadius="18">
+                                            <TextBlock x:Name="TxtAvatarInitials"
+                                                       Text="SW"
+                                                       FontSize="12"
+                                                       FontWeight="Bold"
+                                                       Foreground="#FFFFFF"
+                                                       HorizontalAlignment="Center"
+                                                       VerticalAlignment="Center"/>
+                                        </Border>
+                                    </ControlTemplate>
+                                </Button.Template>
+                            </Button>
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <!-- SLIDING NOTIFICATION BANNER -->
+                <Border Grid.Row="1"
+                        x:Name="NotificationBanner"
+                        Visibility="Collapsed"
+                        Background="#0E2738"
+                        BorderBrush="#38BDF8"
+                        BorderThickness="0,0,0,1"
+                        Padding="18,9">
+                    <Grid>
+                        <TextBlock x:Name="TxtNotificationBanner"
+                                   Text=""
+                                   Foreground="#E0F2FE"
+                                   FontSize="12.5"
+                                   FontWeight="SemiBold"
+                                   VerticalAlignment="Center"/>
+                        <Button Content="Dismiss"
+                                HorizontalAlignment="Right"
+                                Style="{StaticResource SwiftActionBtn}"
+                                Padding="10,4"
+                                Click="OnDismissBannerClick"/>
+                    </Grid>
+                </Border>
+
+                <!-- ACTIVE PAGE VIEWPORT -->
+                <Grid Grid.Row="2" x:Name="PageHost">
+
+                    <!-- =================================================== -->
+                    <!-- PAGE 1: HOME (Matches Android HomeScreen.kt)        -->
+                    <!-- =================================================== -->
+                    <Grid x:Name="PageHome" Visibility="Visible" Margin="26,20">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="*"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+
+                        <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto">
+                            <StackPanel MaxWidth="920" HorizontalAlignment="Stretch">
+                                <!-- Revocation alert banner if this PC was remotely revoked -->
+                                <Border x:Name="PcRevokedBanner"
+                                        Visibility="Collapsed"
+                                        Background="#2E1215"
+                                        BorderBrush="#EF4444"
+                                        BorderThickness="1"
+                                        CornerRadius="16"
+                                        Padding="16"
+                                        Margin="0,0,0,16">
+                                    <DockPanel>
+                                        <Button DockPanel.Dock="Right"
+                                                Content="Restore PC Access"
+                                                Style="{StaticResource SwiftPrimaryBtn}"
+                                                Background="#EF4444"
+                                                Foreground="#FFFFFF"
+                                                Click="OnRestoreCurrentPcClick"/>
+                                        <StackPanel>
+                                            <TextBlock Text="Remote Access Revoked" FontWeight="Bold" FontSize="14" Foreground="#FCA5A5"/>
+                                            <TextBlock Text="This Windows PC is blocked from remote commands until you restore access." FontSize="12" Foreground="#FECACA" Margin="0,3,0,0"/>
+                                        </StackPanel>
+                                    </DockPanel>
+                                </Border>
+
+                                <!-- Hero Card matching mobile "Swift is ready" -->
+                                <Border Style="{StaticResource SwiftCardBorder}" Padding="28" Margin="0,0,0,18">
+                                    <StackPanel HorizontalAlignment="Center">
+                                        <controls:LivingAvatarControl x:Name="HomeAvatar" Width="112" Height="112" Margin="0,0,0,10"/>
+                                        <TextBlock x:Name="TxtHomeGreeting"
+                                                   Text="Swift is ready"
+                                                   FontSize="26"
+                                                   FontWeight="Bold"
+                                                   Foreground="{DynamicResource SwiftTextBrush}"
+                                                   HorizontalAlignment="Center"/>
+                                        <TextBlock Text="SMARTER. FASTER. ALWAYS WITH YOU."
+                                                   FontSize="10.5"
+                                                   FontWeight="SemiBold"
+                                                   Foreground="#38BDF8"
+                                                   HorizontalAlignment="Center"
+                                                   Margin="0,4,0,6"/>
+                                        <Border x:Name="BadgeHomePowerPill"
+                                                Background="#102822"
+                                                BorderBrush="#22C55E"
+                                                BorderThickness="1"
+                                                CornerRadius="999"
+                                                Padding="14,5"
+                                                HorizontalAlignment="Center"
+                                                Cursor="Hand"
+                                                Margin="0,2,0,10"
+                                                MouseLeftButtonUp="OnHomePowerPillClick">
+                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                <Ellipse x:Name="DotHomePower" Width="8" Height="8" Fill="#22C55E" Margin="0,0,8,0"/>
+                                                <TextBlock x:Name="TxtHomePowerPill"
+                                                           Text="SWIFT IS ON · LISTENING"
+                                                           FontSize="11"
+                                                           FontWeight="Bold"
+                                                           Foreground="#22C55E"/>
+                                            </StackPanel>
+                                        </Border>
+                                        <TextBlock x:Name="TxtHomeStatusSubtitle"
+                                                   Text="Signed in · Monitoring your synced SWIFT devices"
+                                                   FontSize="13.5"
+                                                   Foreground="{DynamicResource SwiftSecondaryTextBrush}"
+                                                   HorizontalAlignment="Center"
+                                                   Margin="0,0,0,18"/>
+                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                                            <Button Content="Open Assistant"
+                                                    Style="{StaticResource SwiftPrimaryBtn}"
+                                                    Padding="22,11"
+                                                    Margin="0,0,10,0"
+                                                    Click="OnNavClick"
+                                                    Tag="Assistant"/>
+                                            <Button Content="My SWIFT Devices"
+                                                    Style="{StaticResource SwiftActionBtn}"
+                                                    Padding="18,11"
+                                                    Margin="0,0,10,0"
+                                                    Click="OnNavClick"
+                                                    Tag="Devices"/>
+                                            <Button Content="Sync Now"
+                                                    Style="{StaticResource SwiftActionBtn}"
+                                                    Padding="18,11"
+                                                    Click="OnSyncDevicesNowClick"/>
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- 2x2 Quick Action Cards matching HomeScreen -->
+                                <TextBlock Text="Quick Actions" FontSize="14" FontWeight="Bold" Foreground="{DynamicResource SwiftTextBrush}" Margin="2,0,0,10"/>
+                                <UniformGrid Columns="2" Rows="2" Margin="0,0,0,18">
+                                    <Border x:Name="CardQuickPhones" Style="{StaticResource SwiftCardBorder}" Margin="0,0,8,8" Cursor="Hand" MouseLeftButtonUp="OnQuickCardDevicesClick">
+                                        <StackPanel>
+                                            <TextBlock Text="📱  Check Battery (All Phones)" FontWeight="Bold" FontSize="14" Foreground="#38BDF8"/>
+                                            <TextBlock Text="Query battery &amp; lock state across all synced phones" FontSize="12" Foreground="{DynamicResource SwiftSecondaryTextBrush}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                                        </StackPanel>
+                                    </Border>
+                                    <Border x:Name="CardQuickWake" Style="{StaticResource SwiftCardBorder}" Margin="8,0,0,8" Cursor="Hand" MouseLeftButtonUp="OnQuickCardWakeClick">
+                                        <StackPanel>
+                                            <TextBlock Text="☀  Wake All Phones" FontWeight="Bold" FontSize="14" Foreground="#22C55E"/>
+                                            <TextBlock Text="Send wake signal over LAN or Cloud Relay simultaneously" FontSize="12" Foreground="{DynamicResource SwiftSecondaryTextBrush}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                                        </StackPanel>
+                                    </Border>
+                                    <Border x:Name="CardQuickStudio" Style="{StaticResource SwiftCardBorder}" Margin="0,8,8,0" Cursor="Hand" MouseLeftButtonUp="OnQuickCardStudioClick">
+                                        <StackPanel>
+                                            <TextBlock Text="🎨  Wallpaper &amp; HUD Studio" FontWeight="Bold" FontSize="14" Foreground="#8B5CF6"/>
+                                            <TextBlock Text="Customize desktop theme, holographic visuals &amp; live screen" FontSize="12" Foreground="{DynamicResource SwiftSecondaryTextBrush}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                                        </StackPanel>
+                                    </Border>
+                                    <Border x:Name="CardQuickPcDiag" Style="{StaticResource SwiftCardBorder}" Margin="8,8,0,0" Cursor="Hand" MouseLeftButtonUp="OnQuickCardPcStatusClick">
+                                        <StackPanel>
+                                            <TextBlock Text="🖥  PC Health &amp; Steam" FontWeight="Bold" FontSize="14" Foreground="#F59E0B"/>
+                                            <TextBlock Text="Inspect Windows drives, uptime, Ollama &amp; Steam readiness" FontSize="12" Foreground="{DynamicResource SwiftSecondaryTextBrush}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                                        </StackPanel>
+                                    </Border>
+                                </UniformGrid>
+                            </StackPanel>
+                        </ScrollViewer>
+
+                        <!-- Bottom Interaction Console matching HomeScreen -->
+                        <Border Grid.Row="1" Style="{StaticResource SwiftCardBorder}" Padding="12" MaxWidth="920" HorizontalAlignment="Stretch">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBox Grid.Column="0"
+                                         x:Name="InputHomePrompt"
+                                         Style="{StaticResource SwiftInputBox}"
+                                         Margin="0,0,10,0"
+                                         ToolTip="Ask SWIFT anything or control PC &amp; Android devices"
+                                         KeyDown="OnHomeInputKeyDown"/>
+                                <Button Grid.Column="1"
+                                        Content="Ask SWIFT"
+                                        Style="{StaticResource SwiftPrimaryBtn}"
+                                        Click="OnHomeRunClick"/>
+                            </Grid>
+                        </Border>
+                    </Grid>
+
+                    <!-- =================================================== -->
+                    <!-- PAGE 2: ASSISTANT (Matches Android AssistantScreen) -->
+                    <!-- =================================================== -->
+                    <Grid x:Name="PageAssistant" Visibility="Collapsed" Margin="24,18">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+
+                        <!-- Visualizer + Waveform + Quick Chips -->
+                        <Border Grid.Row="0" Style="{StaticResource SwiftCardBorder}" Padding="16" Margin="0,0,0,12">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="92"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+
+                                <controls:VoiceVisualizerControl x:Name="MainVisualizer" Width="84" Height="84" VerticalAlignment="Center"/>
+
+                                <StackPanel Grid.Column="1" Margin="14,0" VerticalAlignment="Center">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock x:Name="TxtAssistantState" Text="IDLE" FontSize="12" FontWeight="Bold" Foreground="#38BDF8"/>
+                                        <TextBlock x:Name="TxtOllamaStatus" Text=" · Checking AI &amp; Ollama..." FontSize="12" Foreground="{DynamicResource SwiftSecondaryTextBrush}"/>
+                                    </StackPanel>
+                                    <controls:VoiceWaveformControl x:Name="VoiceWaveform" Height="34" Margin="0,6,0,8"/>
+                                    <WrapPanel>
+                                        <Button Content="Battery All" Style="{StaticResource SwiftActionBtn}" Padding="10,5" Margin="0,0,6,4" Click="OnChipBatteryAllClick"/>
+                                        <Button Content="Wake All" Style="{StaticResource SwiftActionBtn}" Padding="10,5" Margin="0,0,6,4" Click="OnChipWakeAllClick"/>
+                                        <Button Content="PC Status" Style="{StaticResource SwiftActionBtn}" Padding="10,5" Margin="0,0,6,4" Click="OnChipPcDiagClick"/>
+                                        <Button Content="Open Steam" Style="{StaticResource SwiftActionBtn}" Padding="10,5" Margin="0,0,6,4" Click="OnChipOpenSteamClick"/>
+                                        <Button x:Name="BtnTakeoverDesktop" Content="Take Over Desktop" Style="{StaticResource SwiftActionBtn}" Padding="10,5" Margin="0,0,6,4" Click="OnTakeoverDesktopClick"/>
+                                    </WrapPanel>
+                                </StackPanel>
+
+                                <controls:LivingAvatarControl x:Name="AssistantAvatar" Grid.Column="2" Width="76" Height="76"/>
+                            </Grid>
+                        </Border>
+
+                        <!-- Active Hold Banner + Tier 3 Approval Gate -->
+                        <StackPanel Grid.Row="1">
+                            <Border x:Name="PanelHoldBanner"
+                                    Visibility="Collapsed"
+                                    Background="#0E1D2F"
+                                    BorderBrush="#38BDF8"
+                                    BorderThickness="1"
+                                    CornerRadius="14"
+                                    Padding="12"
+                                    Margin="0,0,0,10">
+                                <DockPanel>
+                                    <Button DockPanel.Dock="Right"
+                                            Content="Done · Resume SWIFT"
+                                            Style="{StaticResource SwiftPrimaryBtn}"
+                                            Click="OnReleaseDesktopHoldClick"/>
+                                    <StackPanel>
+                                        <TextBlock Text="MANUAL CONTROL ACTIVE (HOLD)" FontWeight="Bold" FontSize="11.5" Foreground="#38BDF8"/>
+                                        <TextBlock x:Name="TxtHoldBannerReason" Text="Paused desktop automation while you sign in or type manually." FontSize="12.5" Foreground="#FFFFFF" Margin="0,2,12,0" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                </DockPanel>
+                            </Border>
+
+                            <Border x:Name="PanelTier3Approval"
+                                    Visibility="Collapsed"
+                                    Background="#331B16"
+                                    BorderBrush="#F59E0B"
+                                    BorderThickness="1"
+                                    CornerRadius="14"
+                                    Padding="14"
+                                    Margin="0,0,0,12">
+                                <DockPanel>
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Button Content="Approve" Style="{StaticResource SwiftPrimaryBtn}" Background="#22C55E" Foreground="#091017" Margin="0,0,8,0" Click="OnApproveTier3Click"/>
+                                        <Button Content="Cancel" Style="{StaticResource SwiftActionBtn}" Click="OnCancelTier3Click"/>
+                                    </StackPanel>
+                                    <StackPanel>
+                                        <TextBlock Text="SAFETY CONFIRMATION REQUIRED" FontWeight="Bold" FontSize="11.5" Foreground="#FBBF24"/>
+                                        <TextBlock x:Name="TxtTier3Prompt" Text="" FontSize="13" Foreground="#FFFFFF" Margin="0,3,12,0" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                </DockPanel>
+                            </Border>
+                        </StackPanel>
+
+                        <!-- Scrollable Conversation Feed -->
+                        <Border Grid.Row="2" Style="{StaticResource SwiftCardBorder}" Padding="12" Margin="0,0,0,12">
+                            <ListBox x:Name="ListChatMessages"
+                                     Background="Transparent"
+                                     BorderThickness="0"
+                                     HorizontalContentAlignment="Stretch"
+                                     ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                                <ListBox.ItemContainerStyle>
+                                    <Style TargetType="ListBoxItem">
+                                        <Setter Property="Background" Value="Transparent"/>
+                                        <Setter Property="BorderThickness" Value="0"/>
+                                        <Setter Property="Padding" Value="0,4"/>
+                                        <Setter Property="Focusable" Value="False"/>
+                                    </Style>
+                                </ListBox.ItemContainerStyle>
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Background="{DynamicResource SwiftElevatedBrush}"
+                                                BorderBrush="{DynamicResource SwiftBorderBrush}"
+                                                BorderThickness="1"
+                                                CornerRadius="14"
+                                                Padding="14,10">
+                                            <StackPanel>
+                                                <DockPanel Margin="0,0,0,4">
+                                                    <TextBlock DockPanel.Dock="Right" Text="{Binding TimestampText}" FontSize="10.5" Foreground="{DynamicResource SwiftSecondaryTextBrush}"/>
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <TextBlock Text="{Binding Sender}" FontWeight="Bold" FontSize="11.5" Foreground="#38BDF8"/>
+                                                        <TextBlock Text="{Binding SourceLabel}" FontSize="11" Foreground="{DynamicResource SwiftSecondaryTextBrush}" Margin="8,0,0,0"/>
+                                                    </StackPanel>
+                                                </DockPanel>
+                                                <TextBlock Text="{Binding Text}" FontSize="13" Foreground="{DynamicResource SwiftTextBrush}" TextWrapping="Wrap"/>
+                                            </StackPanel>
+                                        </Border>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </Border>
+
+                        <!-- Assistant Prompt Bar -->
+                        <Border Grid.Row="3" Style="{StaticResource SwiftCardBorder}" Padding="12">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBox Grid.Column="0"
+                                         x:Name="InputAssistantPrompt"
+                                         Style="{StaticResource SwiftInputBox}"
+                                         Margin="0,0,10,0"
+                                         KeyDown="OnAssistantInputKeyDown"/>
+                                <Button Grid.Column="1" Content="Send" Style="{StaticResource SwiftPrimaryBtn}" Click="OnAssistantRunClick"/>
+                            </Grid>
+                        </Border>
+                    </Grid>
+
+                    <!-- =================================================== -->
+                    <!-- PAGE 3: MY SWIFT DEVICES (Account-Synced Hub)       -->
+                    <!-- =================================================== -->
+                    <ScrollViewer x:Name="PageDevices" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" Padding="24,18">
+                        <StackPanel MaxWidth="980">
+                            <!-- Current Windows PC Identity Card -->
+                            <Border Style="{StaticResource SwiftCardBorder}" Margin="0,0,0,16">
+                                <DockPanel>
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Button Content="Rename PC" Style="{StaticResource SwiftActionBtn}" Margin="0,0,8,0" Click="OnRenameCurrentPcClick"/>
+                                        <Button Content="Sync Fleet" Style="{StaticResource SwiftPrimaryBtn}" Click="OnSyncDevicesNowClick"/>
+                                    </StackPanel>
+                                    <StackPanel>
+                                        <TextBlock x:Name="TxtCurrentPcName" Text="This Windows PC" FontSize="16" FontWeight="Bold" Foreground="{DynamicResource SwiftTextBrush}"/>
+                                        <TextBlock x:Name="TxtCurrentPcStatus" Text="Auto-registered under Google account" FontSize="12" Foreground="#38BDF8" Margin="0,3,0,0"/>
+                                        <TextBlock x:Name="TxtCurrentPcPermissions" Text="Remote Control ✓ · File Transfer ✓ · Screen Stream ✓" FontSize="11.5" Foreground="{DynamicResource SwiftSecondaryTextBrush}" Margin="0,4,0,0"/>
+                                    </StackPanel>
+                                </DockPanel>
+                            </Border>
+
+                            <!-- Account-Synced Devices List -->
+                            <DockPanel Margin="2,0,2,10">
+                                <Button DockPanel.Dock="Right" Content="Refresh Telemetry" Style="{StaticResource SwiftActionBtn}" Padding="12,6" Click="OnRefreshPhonesClick"/>
+                                <TextBlock x:Name="TxtPhoneCountSummary" Text="Account-Synced Devices" FontSize="15" FontWeight="Bold" Foreground="{DynamicResource SwiftTextBrush}" VerticalAlignment="Center"/>
+                            </DockPanel>
+
+                            <Border x:Name="EmptyDevicesCard" Style="{StaticResource SwiftCardBorder}" Visibility="Collapsed" Margin="0,0,0,14">
+                                <StackPanel>
+                                    <TextBlock Text="No remote phones or PCs synced yet" FontWeight="Bold" FontSize="14" Foreground="{DynamicResource SwiftTextBrush}"/>
+                                    <TextBlock Text="Sign into SWIFT on your Android phone(s) using the same Google account — they will register and connect automatically without typing IP addresses." FontSize="12.5" Foreground="{DynamicResource SwiftSecondaryTextBrush}" Margin="0,6,0,12" TextWrapping="Wrap"/>
+                                    <Button Content="Refresh Device Discovery" Style="{StaticResource SwiftPrimaryBtn}" HorizontalAlignment="Left" Click="OnSyncDevicesNowClick"/>
+                                </StackPanel>
+                            </Border>
+
+                            <ListBox x:Name="ListPairedPhones"
+                                     Background="Transparent"
+                                     BorderThickness="0"
+                                     HorizontalContentAlignment="Stretch"
+                                     Margin="0,0,0,16">
+                                <ListBox.ItemContainerStyle>
+                                    <Style TargetType="ListBoxItem">
+                                        <Setter Property="Background" Value="Transparent"/>
+                                        <Setter Property="BorderThickness" Value="0"/>
+                                        <Setter Property="Padding" Value="0,5"/>
+                                        <Setter Property="Focusable" Value="False"/>
+                                    </Style>
+                                </ListBox.ItemContainerStyle>
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Style="{StaticResource SwiftCardBorder}" Padding="14">
+                                            <StackPanel>
+                                                <DockPanel>
+                                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <Button Content="{Binding ActionConnectButtonText}" Style="{StaticResource SwiftActionBtn}" Padding="10,6" Margin="0,0,6,0" Click="OnDeviceToggleConnectClick" Tag="{Binding DeviceId}"/>
+                                                        <Button Content="Rename" Style="{StaticResource SwiftActionBtn}" Padding="10,6" Margin="0,0,6,0" Click="OnDeviceRenameClick" Tag="{Binding DeviceId}"/>
+                                                        <Button Content="Details" Style="{StaticResource SwiftActionBtn}" Padding="10,6" Margin="0,0,6,0" Click="OnDeviceDetailsClick" Tag="{Binding DeviceId}"/>
+                                                        <Button Content="{Binding ActionRevokeButtonText}" Style="{StaticResource SwiftActionBtn}" Foreground="#F59E0B" Padding="10,6" Margin="0,0,6,0" Click="OnDeviceRevokeToggleClick" Tag="{Binding DeviceId}"/>
+                                                        <Button Content="Remove" Style="{StaticResource SwiftActionBtn}" Foreground="#EF4444" Padding="10,6" Click="OnPhoneRowRemoveClick" Tag="{Binding DeviceId}"/>
+                                                    </StackPanel>
+                                                    <StackPanel>
+                                                        <TextBlock Text="{Binding DisplayLabel}" FontSize="15" FontWeight="Bold" Foreground="{DynamicResource SwiftTextBrush}"/>
+                                                        <TextBlock Text="{Binding StatusSummary}" FontSize="11.5" Foreground="#38BDF8" Margin="0,3,0,0"/>
+                                                    </StackPanel>
+                                                </DockPanel>
+                                                <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+                                                    <Button Content="Wake Screen" Style="{StaticResource SwiftActionBtn}" Padding="10,5" Margin="0,0,6,0" Click="OnPhoneRowWakeClick" Tag="{Binding DeviceId}"/>
+                                                    <Button Content="Battery" Style="{StaticResource SwiftActionBtn}" Padding="10,5" Margin="0,0,6,0" Click="OnPhoneRowBatteryClick" Tag="{Binding DeviceId}"/>
+                                                    <Button Content="Screenshot" Style="{StaticResource SwiftActionBtn}" Padding="10,5" Margin="0,0,6,0" Click="OnPhoneRowScreenshotClick" Tag="{Binding DeviceId}"/>
+                                                    <Button Content="Push File" Style="{StaticResource SwiftActionBtn}" Padding="10,5" Click="OnPushFileToSingleDeviceClick" Tag="{Binding DeviceId}"/>
+                                                </StackPanel>
+                                            </StackPanel>
+                                        </Border>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+
+                            <!-- Multi-Phone Simultaneous Broadcast Deck -->
+                            <Border Style="{StaticResource SwiftCardBorder}">
+                                <StackPanel>
+                                    <TextBlock Text="Multi-Device Broadcast (All Phones / #1 / #2 / #3)" FontWeight="Bold" FontSize="14" Foreground="{DynamicResource SwiftTextBrush}" Margin="0,0,0,10"/>
+                                    <Grid Margin="0,0,0,10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="170"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBox Grid.Column="0" x:Name="InputTargetSelector" Style="{StaticResource SwiftInputBox}" Text="all phones" Margin="0,0,8,0"/>
+                                        <TextBox Grid.Column="1" x:Name="InputRemoteAppName" Style="{StaticResource SwiftInputBox}" Text="YouTube" Margin="0,0,8,0"/>
+                                        <Button Grid.Column="2" Content="Launch on Target(s)" Style="{StaticResource SwiftPrimaryBtn}" Click="OnLaunchAppOnTargetsClick"/>
+                                    </Grid>
+                                    <StackPanel Orientation="Horizontal">
+                                        <Button Content="Wake All Phones" Style="{StaticResource SwiftActionBtn}" Margin="0,0,8,0" Click="OnChipWakeAllClick"/>
+                                        <Button Content="Mute All Phones" Style="{StaticResource SwiftActionBtn}" Margin="0,0,8,0" Click="OnMuteAllPhonesClick"/>
+                                        <Button Content="Push File to Target(s)..." Style="{StaticResource SwiftActionBtn}" Click="OnPushFileToPhonesClick"/>
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </ScrollViewer>
+
+                    <!-- =================================================== -->
+                    <!-- PAGE 4: LIBRARY (Files & Transfers)                 -->
+                    <!-- =================================================== -->
+                    <ScrollViewer x:Name="PageLibrary" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" Padding="24,18">
+                        <StackPanel MaxWidth="920">
+                            <Border Style="{StaticResource SwiftCardBorder}" Margin="0,0,0,14">
+                                <DockPanel>
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                        <Button Content="Push File to Phones..." Style="{StaticResource SwiftPrimaryBtn}" Margin="0,0,8,0" Click="OnPushFileToPhonesClick"/>
+                                        <Button Content="Open SWIFT_Received" Style="{StaticResource SwiftActionBtn}" Click="OnOpenDownloadsClick"/>
+                                    </StackPanel>
+                                    <StackPanel>
+                                        <TextBlock Text="SWIFT Library &amp; File Transfers" FontSize="16" FontWeight="Bold" Foreground="{DynamicResource SwiftTextBrush}"/>
+                                        <TextBlock Text="SHA-256 verified transfers received from Android and shared desktop assets" FontSize="12" Foreground="{DynamicResource SwiftSecondaryTextBrush}" Margin="0,3,0,0"/>
+                                    </StackPanel>
+                                </DockPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource SwiftCardBorder}">
+                                <StackPanel>
+                                    <TextBlock Text="Transfer &amp; File History" FontWeight="Bold" FontSize="14" Foreground="{DynamicResource SwiftTextBrush}" Margin="0,0,0,10"/>
+                                    <ListBox x:Name="ListReceivedFiles"
+                                             Height="360"
+                                             Background="{DynamicResource SwiftElevatedBrush}"
+                                             BorderBrush="{DynamicResource SwiftBorderBrush}"
+                                             Foreground="{DynamicResource SwiftTextBrush}"/>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </ScrollViewer>
+
+                    <!-- =================================================== -->
+                    <!-- PAGE 5: STUDIO (Wallpaper, Visualizer, Live Screen) -->
+                    <!-- =================================================== -->
+                    <ScrollViewer x:Name="PageStudio" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" Padding="24,18">
+                        <StackPanel MaxWidth="920">
+                            <Border Style="{StaticResource SwiftCardBorder}" Margin="0,0,0,14">
+                                <StackPanel>
+                                    <TextBlock Text="Holographic Visualizer &amp; Top HUD" FontSize="15" FontWeight="Bold" Foreground="{DynamicResource SwiftTextBrush}" Margin="0,0,0,10"/>
+                                    <StackPanel Orientation="Horizontal">
+                                        <ComboBox x:Name="ComboVisualizerTheme" Width="210" SelectedIndex="1" Margin="0,0,10,0" SelectionChanged="OnVisualizerThemeChanged">
+                                            <ComboBoxItem Content="Orange Holographic"/>
+                                            <ComboBoxItem Content="Cyan Pulse (SWIFT Default)"/>
+                                            <ComboBoxItem Content="Emerald Core"/>
+                                            <ComboBoxItem Content="Violet Arc"/>
+                                        </ComboBox>
+                                        <Button Content="Toggle Top Floating HUD" Style="{StaticResource SwiftActionBtn}" Click="OnToggleFloatingHudClick"/>
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource SwiftCardBorder}" Margin="0,0,0,14">
+                                <StackPanel>
+                                    <TextBlock Text="Desktop Wallpaper Studio" FontSize="15" FontWeight="Bold" Foreground="{DynamicResource SwiftTextBrush}" Margin="0,0,0,10"/>
+                                    <WrapPanel>
+                                        <Button Content="Cyan Cyber Horizon" Style="{StaticResource SwiftActionBtn}" Margin="0,0,8,8" Click="OnPresetCyanClick"/>
+                                        <Button Content="Ultron Amber Grid" Style="{StaticResource SwiftActionBtn}" Margin="0,0,8,8" Click="OnPresetAmberClick"/>
+                                        <Button Content="Emerald Orbital" Style="{StaticResource SwiftActionBtn}" Margin="0,0,8,8" Click="OnPresetEmeraldClick"/>
+                                        <Button Content="Midnight Violet" Style="{StaticResource SwiftActionBtn}" Margin="0,0,8,8" Click="OnPresetVioletClick"/>
+                                        <Button Content="Browse Custom Image..." Style="{StaticResource SwiftPrimaryBtn}" Margin="0,0,8,8" Click="OnBrowseWallpaperClick"/>
+                                        <Button Content="Restore Original" Style="{StaticResource SwiftActionBtn}" Margin="0,0,8,8" Click="OnRestoreWallpaperClick"/>
+                                    </WrapPanel>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource SwiftCardBorder}">
+                                <StackPanel>
+                                    <DockPanel Margin="0,0,0,10">
+                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                            <Button Content="Screenshot Phone #1" Style="{StaticResource SwiftActionBtn}" Margin="0,0,8,0" Click="OnPhoneRowScreenshotClick" Tag="phone 1"/>
+                                            <Button x:Name="BtnScreenPreview" Content="Start Local PC Preview" Style="{StaticResource SwiftPrimaryBtn}" Click="OnToggleScreenPreviewClick"/>
+                                        </StackPanel>
+                                        <TextBlock Text="Live Screen Stream &amp; Capture Preview" FontSize="15" FontWeight="Bold" Foreground="{DynamicResource SwiftTextBrush}" VerticalAlignment="Center"/>
+                                    </DockPanel>
+                                    <Border Background="{DynamicResource SwiftBgBrush}" BorderBrush="{DynamicResource SwiftBorderBrush}" BorderThickness="1" CornerRadius="14" Height="320">
+                                        <Grid>
+                                            <Image x:Name="ImgScreenPreview" Stretch="Uniform"/>
+                                            <TextBlock x:Name="TxtPreviewOverlay" Text="No active preview — start Local PC Preview or capture a phone screenshot." Foreground="{DynamicResource SwiftSecondaryTextBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        </Grid>
+                                    </Border>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </ScrollViewer>
+
+                    <!-- =================================================== -->
+                    <!-- PAGE 6: PROFILE (Account, Permissions, Vault)       -->
+                    <!-- =================================================== -->
+                    <ScrollViewer x:Name="PageProfile" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" Padding="24,18">
+                        <StackPanel MaxWidth="820">
+                            <!-- Google Account Card -->
+                            <Border Style="{StaticResource SwiftCardBorder}" Margin="0,0,0,14">
+                                <DockPanel>
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Button Content="Toggle Light/Dark" Style="{StaticResource SwiftActionBtn}" Margin="0,0,8,0" Click="OnToggleThemeClick"/>
+                                        <Button x:Name="BtnProfileAuthAction" Content="Sign Out" Style="{StaticResource SwiftActionBtn}" Foreground="#EF4444" Click="OnSignOutClick"/>
+                                    </StackPanel>
+                                    <StackPanel>
+                                        <TextBlock x:Name="TxtProfileName" Text="SWIFT User" FontSize="18" FontWeight="Bold" Foreground="{DynamicResource SwiftTextBrush}"/>
+                                        <TextBlock x:Name="TxtProfileEmail" Text="Not signed in" FontSize="13" Foreground="#38BDF8" Margin="0,3,0,0"/>
+                                        <TextBlock x:Name="TxtProfileUsername" Text="Google Account Sync" FontSize="11.5" Foreground="{DynamicResource SwiftSecondaryTextBrush}" Margin="0,3,0,0"/>
+                                    </StackPanel>
+                                </DockPanel>
+                            </Border>
+
+                            <!-- PC Security & Device Permissions -->
+                            <Border Style="{StaticResource SwiftCardBorder}" Margin="0,0,0,14">
+                                <StackPanel>
+                                    <TextBlock Text="Windows Companion Permissions" FontSize="15" FontWeight="Bold" Foreground="{DynamicResource SwiftTextBrush}" Margin="0,0,0,10"/>
+                                    <CheckBox x:Name="ChkRemoteControl" Content="Allow Remote Control Commands (Volume, Media, URL, Apps, Lock)" IsChecked="True" Foreground="{DynamicResource SwiftTextBrush}" Margin="0,4" Checked="OnPermChanged" Unchecked="OnPermChanged"/>
+                                    <CheckBox x:Name="ChkFileTransfer" Content="Allow SHA-256 Verified File Transfers" IsChecked="True" Foreground="{DynamicResource SwiftTextBrush}" Margin="0,4" Checked="OnPermChanged" Unchecked="OnPermChanged"/>
+                                    <CheckBox x:Name="ChkScreenStream" Content="Allow Screen Capture &amp; Live Stream Preview" IsChecked="True" Foreground="{DynamicResource SwiftTextBrush}" Margin="0,4" Checked="OnPermChanged" Unchecked="OnPermChanged"/>
+                                    <CheckBox x:Name="ChkVoiceFeedback" Content="Enable Spoken Assistant Voice Replies (Windows SAPI)" IsChecked="True" Foreground="{DynamicResource SwiftTextBrush}" Margin="0,4" Checked="OnVoiceFeedbackChanged" Unchecked="OnVoiceFeedbackChanged"/>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Encrypted DPAPI Key Vault for Optional AI Models -->
+                            <Border Style="{StaticResource SwiftCardBorder}">
+                                <StackPanel>
+                                    <TextBlock Text="Optional AI Model Key Vault (Encrypted with Windows DPAPI)" FontSize="15" FontWeight="Bold" Foreground="{DynamicResource SwiftTextBrush}"/>
+                                    <TextBlock Text="Store an optional Gemini or OpenAI key locally in Windows DPAPI to answer general AI chat questions on desktop." FontSize="12" Foreground="{DynamicResource SwiftSecondaryTextBrush}" Margin="0,4,0,12" TextWrapping="Wrap"/>
+                                    <Grid Margin="0,0,0,8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="170"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <ComboBox Grid.Column="0" x:Name="ComboVaultProvider" SelectedIndex="0" Margin="0,0,8,0">
+                                            <ComboBoxItem Content="GEMINI_API_KEY"/>
+                                            <ComboBoxItem Content="OPENAI_API_KEY"/>
+                                            <ComboBoxItem Content="GOOGLE_DESKTOP_CLIENT_SECRET"/>
+                                        </ComboBox>
+                                        <PasswordBox Grid.Column="1" x:Name="InputVaultSecret" Style="{StaticResource SwiftPasswordBox}" Margin="0,0,8,0"/>
+                                        <Button Grid.Column="2" Content="Save Encrypted" Style="{StaticResource SwiftPrimaryBtn}" Click="OnSaveVaultSecretClick"/>
+                                    </Grid>
+                                    <TextBlock x:Name="TxtVaultKeys" Text="Stored keys: none" FontSize="11.5" Foreground="{DynamicResource SwiftSecondaryTextBrush}"/>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </ScrollViewer>
+
+                    <!-- =================================================== -->
+                    <!-- PAGE 7: DIAGNOSTICS & LOGS (Separated Admin Tools)  -->
+                    <!-- =================================================== -->
+                    <ScrollViewer x:Name="PageDiagnostics" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" Padding="24,18">
+                        <StackPanel MaxWidth="960">
+                            <Border Style="{StaticResource SwiftCardBorder}" Margin="0,0,0,14">
+                                <DockPanel>
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                        <Button Content="New Manual Code" Style="{StaticResource SwiftActionBtn}" Margin="0,0,8,0" Click="OnGeneratePairingCodeClick"/>
+                                        <Button Content="Restart LAN Bridge" Style="{StaticResource SwiftPrimaryBtn}" Click="OnRestartBridgeClick"/>
+                                    </StackPanel>
+                                    <StackPanel>
+                                        <TextBlock Text="Network, LAN Bridge &amp; System Diagnostics" FontSize="16" FontWeight="Bold" Foreground="{DynamicResource SwiftTextBrush}"/>
+                                        <TextBlock x:Name="TxtLanAddress" Text="LAN Bridge: 0.0.0.0:57420" FontSize="12.5" Foreground="#38BDF8" Margin="0,4,0,0"/>
+                                        <TextBlock x:Name="TxtCloudDiagnostics" Text="Cloud Sync: Waiting for sign-in" FontSize="12" Foreground="{DynamicResource SwiftSecondaryTextBrush}" Margin="0,2,0,0"/>
+                                        <TextBlock x:Name="TxtPairingCode" Text="Manual Fallback Code: ------" FontSize="12" Foreground="{DynamicResource SwiftSecondaryTextBrush}" Margin="0,2,0,0"/>
+                                    </StackPanel>
+                                </DockPanel>
+                            </Border>
+
+                            <!-- Manual LAN IP Fallback Form (Hidden out of main UI) -->
+                            <Border Style="{StaticResource SwiftCardBorder}" Margin="0,0,0,14">
+                                <StackPanel>
+                                    <TextBlock Text="Manual LAN Phone Override &amp; SWIFT Hub Relay (Optional)" FontWeight="Bold" FontSize="14" Foreground="{DynamicResource SwiftTextBrush}" Margin="0,0,0,8"/>
+                                    <Grid Margin="0,0,0,10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="90"/>
+                                            <ColumnDefinition Width="180"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBox Grid.Column="0" x:Name="InputPhoneIp" Style="{StaticResource SwiftInputBox}" Margin="0,0,8,0" ToolTip="Phone LAN IP (e.g. 192.168.1.42)"/>
+                                        <TextBox Grid.Column="1" x:Name="InputPhonePort" Style="{StaticResource SwiftInputBox}" Text="57421" Margin="0,0,8,0"/>
+                                        <TextBox Grid.Column="2" x:Name="InputPhoneAlias" Style="{StaticResource SwiftInputBox}" Margin="0,0,8,0" ToolTip="Alias (e.g. Gaming Phone)"/>
+                                        <Button Grid.Column="3" Content="Add Phone by IP" Style="{StaticResource SwiftActionBtn}" Click="OnAddPhoneClick"/>
+                                    </Grid>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBox Grid.Column="0" x:Name="InputHubRelayUrl" Style="{StaticResource SwiftInputBox}" Margin="0,0,8,0" ToolTip="wss://your-relay/v1/hub"/>
+                                        <Button Grid.Column="1" Content="Connect Relay" Style="{StaticResource SwiftPrimaryBtn}" Margin="0,0,8,0" Click="OnConnectHubRelayClick"/>
+                                        <Button Grid.Column="2" Content="Disconnect" Style="{StaticResource SwiftActionBtn}" Click="OnDisconnectHubRelayClick"/>
+                                    </Grid>
+                                    <TextBlock x:Name="TxtHubRelayStatus" Text="Hub Relay: Disconnected (Direct LAN + Firestore active)" FontSize="11.5" Foreground="#38BDF8" Margin="0,6,0,0"/>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Protocol & Execution Logs -->
+                            <Border Style="{StaticResource SwiftCardBorder}">
+                                <StackPanel>
+                                    <DockPanel Margin="0,0,0,8">
+                                        <Button DockPanel.Dock="Right" Content="Open Steam Big Picture" Style="{StaticResource SwiftActionBtn}" Padding="10,5" Click="OnSteamBigPictureClick"/>
+                                        <TextBlock Text="Companion Protocol &amp; Sync Logs" FontWeight="Bold" FontSize="14" Foreground="{DynamicResource SwiftTextBrush}" VerticalAlignment="Center"/>
+                                    </DockPanel>
+                                    <ListBox x:Name="ListLogs"
+                                             Height="320"
+                                             Background="{DynamicResource SwiftElevatedBrush}"
+                                             BorderBrush="{DynamicResource SwiftBorderBrush}"
+                                             Foreground="#93C5FD"
+                                             FontFamily="Consolas"
+                                             FontSize="11.5"/>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </ScrollViewer>
+                </Grid>
+            </Grid>
+        </Grid>
+
+        <!-- =============================================================== -->
+        <!-- AUTH GATE OVERLAY (Matches Android SWIFT Google Sign-In Screen) -->
+        <!-- =============================================================== -->
+        <Grid x:Name="AuthGateOverlay" Background="{DynamicResource SwiftBgBrush}" Visibility="Visible">
+            <Border Style="{StaticResource SwiftCardBorder}"
+                    MaxWidth="460"
+                    CornerRadius="24"
+                    Padding="34,32"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center">
+                <StackPanel>
+                    <controls:LivingAvatarControl x:Name="AuthAvatar" Width="96" Height="96" HorizontalAlignment="Center" Margin="0,0,0,14"/>
+                    <TextBlock Text="Welcome to SWIFT"
+                               FontSize="24"
+                               FontWeight="Bold"
+                               Foreground="{DynamicResource SwiftTextBrush}"
+                               HorizontalAlignment="Center"/>
+                    <TextBlock Text="Sign in with Google to sync your Windows PC and Android devices automatically."
+                               FontSize="13.5"
+                               Foreground="{DynamicResource SwiftSecondaryTextBrush}"
+                               TextAlignment="Center"
+                               TextWrapping="Wrap"
+                               Margin="0,8,0,22"/>
+
+                    <TextBlock x:Name="TxtAuthErrorBanner"
+                               Visibility="Collapsed"
+                               Text=""
+                               FontSize="12"
+                               Foreground="#FCA5A5"
+                               TextWrapping="Wrap"
+                               TextAlignment="Center"
+                               Margin="0,0,0,14"/>
+
+                    <Button x:Name="BtnSignInGoogle"
+                            Style="{StaticResource SwiftGoogleBtn}"
+                            Margin="0,0,0,10"
+                            Click="OnGoogleSignInClick">
+                        <StackPanel Orientation="Horizontal">
+                            <Border Width="22" Height="22" CornerRadius="11" Background="#F3F4F6" BorderBrush="#E5E7EB" BorderThickness="1" Margin="0,0,10,0">
+                                <TextBlock Text="G" FontWeight="Bold" FontSize="13" Foreground="#2563EB" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                            <TextBlock x:Name="TxtSignInBtnLabel" Text="Sign in with Google" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
+
+                    <Button Content="Continue Offline (Local PC Only)"
+                            Style="{StaticResource SwiftActionBtn}"
+                            Margin="0,0,0,10"
+                            Click="OnContinueOfflineClick"/>
+
+                    <Expander Header="Desktop OAuth Client Setup (Troubleshooting)"
+                              Foreground="{DynamicResource SwiftSecondaryTextBrush}"
+                              FontSize="11.5"
+                              Margin="0,6,0,0">
+                        <StackPanel Margin="0,8,0,0">
+                            <TextBlock Text="If Google browser login reports redirect_uri_mismatch, create a Desktop App OAuth Client ID in Cloud Console (gen-lang-client-0853499895) and paste it here:"
+                                       FontSize="11"
+                                       Foreground="{DynamicResource SwiftSecondaryTextBrush}"
+                                       TextWrapping="Wrap"
+                                       Margin="0,0,0,6"/>
+                            <TextBox x:Name="InputOverrideOAuthClientId" Style="{StaticResource SwiftInputBox}" FontSize="11.5" Margin="0,0,0,6"/>
+                            <Button Content="Save Client ID &amp; Retry Sign-In" Style="{StaticResource SwiftActionBtn}" Padding="10,6" Click="OnSaveOAuthClientAndRetryClick"/>
+                        </StackPanel>
+                    </Expander>
+                </StackPanel>
+            </Border>
+        </Grid>
+
+        <!-- =============================================================== -->
+        <!-- INLINE RENAME & DETAILS MODALS (Clean Desktop Overlays)         -->
+        <!-- =============================================================== -->
+        <Grid x:Name="RenameModalOverlay" Background="#AA000000" Visibility="Collapsed">
+            <Border Style="{StaticResource SwiftCardBorder}" Width="400" CornerRadius="20" HorizontalAlignment="Center" VerticalAlignment="Center" Padding="24">
+                <StackPanel>
+                    <TextBlock x:Name="TxtRenameModalTitle" Text="Rename Device" FontSize="17" FontWeight="Bold" Foreground="{DynamicResource SwiftTextBrush}" Margin="0,0,0,12"/>
+                    <TextBox x:Name="InputRenameModal" Style="{StaticResource SwiftInputBox}" Margin="0,0,0,16" KeyDown="OnRenameModalKeyDown"/>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                        <Button Content="Cancel" Style="{StaticResource SwiftActionBtn}" Margin="0,0,8,0" Click="OnCloseRenameModalClick"/>
+                        <Button Content="Save Name" Style="{StaticResource SwiftPrimaryBtn}" Click="OnConfirmRenameModalClick"/>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+        </Grid>
+
+        <Grid x:Name="DetailsModalOverlay" Background="#AA000000" Visibility="Collapsed">
+            <Border Style="{StaticResource SwiftCardBorder}" Width="460" CornerRadius="20" HorizontalAlignment="Center" VerticalAlignment="Center" Padding="24">
+                <StackPanel>
+                    <TextBlock x:Name="TxtDetailsModalTitle" Text="Device Details" FontSize="18" FontWeight="Bold" Foreground="{DynamicResource SwiftTextBrush}" Margin="0,0,0,12"/>
+                    <TextBlock x:Name="TxtDetailsModalBody" Text="" FontSize="13" Foreground="{DynamicResource SwiftSecondaryTextBrush}" TextWrapping="Wrap" LineHeight="20" Margin="0,0,0,18"/>
+                    <Button Content="Close" Style="{StaticResource SwiftPrimaryBtn}" HorizontalAlignment="Right" Click="OnCloseDetailsModalClick"/>
+                </StackPanel>
+            </Border>
+        </Grid>
+    </Grid>
+</Window>

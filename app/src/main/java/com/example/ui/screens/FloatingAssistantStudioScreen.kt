@@ -1,10 +1,16 @@
 package com.example.ui.screens
 
+import android.graphics.Bitmap
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,6 +26,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -27,13 +35,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.ColorLens
-import androidx.compose.material.icons.filled.FormatShapes
-import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Save
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.Widgets
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -54,13 +60,16 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,17 +80,23 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
+import com.example.data.model.CloudSyncStatus
 import com.example.system.AssistantOverlayState
 import com.example.system.FloatingCustomizationSettings
 import com.example.system.SwiftFloatingPreferences
 import com.example.ui.SwiftMainViewModel
 import com.example.ui.theme.btnBounce
+import com.example.ui.theme.syncPulse
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -91,11 +106,53 @@ fun FloatingAssistantStudioScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val syncState by viewModel.syncState.collectAsState()
+
     val savedSettings = remember { SwiftFloatingPreferences.loadSettings(context) }
+    val savedCustomBitmap = remember {
+        SwiftFloatingPreferences.loadCustomFloatingIconBitmap(context, savedSettings.customImageUri)
+    }
+
     var currentSettings by remember { mutableStateOf(savedSettings) }
+    var draftCustomBitmap by remember { mutableStateOf<Bitmap?>(savedCustomBitmap) }
+    var pendingClearCustomIcon by remember { mutableStateOf(false) }
+
     var selectedTab by remember { mutableIntStateOf(0) }
     var previewState by remember { mutableStateOf(AssistantOverlayState.IDLE) }
     var showPanelPreview by remember { mutableStateOf(false) }
+    var previewSyncPulse by remember { mutableStateOf(false) }
+    var showResetConfirmDialog by remember { mutableStateOf(false) }
+    var isSaving by remember { mutableStateOf(false) }
+
+    val iconPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            val bmp = SwiftFloatingPreferences.decodeFloatingIconBitmapFromUri(context, uri)
+            if (bmp != null) {
+                draftCustomBitmap = bmp
+                pendingClearCustomIcon = false
+                currentSettings = currentSettings.copy(
+                    iconMode = "CUSTOM_IMAGE",
+                    useCustomImage = true,
+                    presetName = "Custom"
+                )
+                Toast.makeText(context, "Icon staged! Tap Save & Apply to activate.", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(context, "Unable to decode selected image", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    val discardAndExit: () -> Unit = {
+        currentSettings = savedSettings
+        draftCustomBitmap = savedCustomBitmap
+        pendingClearCustomIcon = false
+        onBack()
+    }
+
+    BackHandler(onBack = discardAndExit)
 
     val tabs = listOf(
         "Presets",
@@ -127,7 +184,7 @@ fun FloatingAssistantStudioScreen(
                 },
                 navigationIcon = {
                     IconButton(
-                        onClick = onBack,
+                        onClick = discardAndExit,
                         modifier = Modifier.testTag("floating_studio_back")
                     ) {
                         Icon(
@@ -139,10 +196,7 @@ fun FloatingAssistantStudioScreen(
                 },
                 actions = {
                     IconButton(
-                        onClick = {
-                            currentSettings = SwiftFloatingPreferences.resetToDefaults(context)
-                            Toast.makeText(context, "Appearance reset to defaults", Toast.LENGTH_SHORT).show()
-                        },
+                        onClick = { showResetConfirmDialog = true },
                         modifier = Modifier.testTag("floating_studio_reset")
                     ) {
                         Icon(
@@ -169,10 +223,7 @@ fun FloatingAssistantStudioScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 OutlinedButton(
-                    onClick = {
-                        currentSettings = savedSettings
-                        onBack()
-                    },
+                    onClick = discardAndExit,
                     modifier = Modifier
                         .weight(1f)
                         .testTag("floating_studio_cancel")
@@ -181,14 +232,24 @@ fun FloatingAssistantStudioScreen(
                 }
 
                 Button(
+                    enabled = !isSaving,
                     onClick = {
-                        val success = SwiftFloatingPreferences.saveSettings(context, currentSettings)
-                        if (success) {
-                            Toast.makeText(context, "✨ Customization saved and applied!", Toast.LENGTH_SHORT).show()
-                            viewModel.showNotification("Floating assistant updated")
-                            onBack()
-                        } else {
-                            Toast.makeText(context, "Failed to save settings", Toast.LENGTH_SHORT).show()
+                        isSaving = true
+                        scope.launch {
+                            val success = viewModel.saveFloatingCustomization(
+                                context = context,
+                                settings = currentSettings,
+                                stagedBitmap = if (currentSettings.iconMode == "CUSTOM_IMAGE") draftCustomBitmap else null,
+                                clearCustomBitmap = pendingClearCustomIcon
+                            )
+                            isSaving = false
+                            if (success) {
+                                Toast.makeText(context, "Customization saved and synced!", Toast.LENGTH_SHORT).show()
+                                viewModel.showNotification("Floating assistant updated")
+                                onBack()
+                            } else {
+                                Toast.makeText(context, "Failed to save settings", Toast.LENGTH_SHORT).show()
+                            }
                         }
                     },
                     colors = ButtonDefaults.buttonColors(
@@ -202,7 +263,7 @@ fun FloatingAssistantStudioScreen(
                 ) {
                     Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Save & Apply", fontWeight = FontWeight.Bold)
+                    Text(if (isSaving) "Saving..." else "Save & Apply", fontWeight = FontWeight.Bold)
                 }
             }
         },
@@ -216,6 +277,10 @@ fun FloatingAssistantStudioScreen(
             // 1. LIVE STICKY PREVIEW CARD
             LiveAssistantPreviewCard(
                 settings = currentSettings,
+                customBitmap = draftCustomBitmap,
+                isSyncPulsing = previewSyncPulse || syncState.status == CloudSyncStatus.SYNCING,
+                previewSyncPulse = previewSyncPulse,
+                onToggleSyncPulse = { previewSyncPulse = !previewSyncPulse },
                 activeState = previewState,
                 showPanel = showPanelPreview,
                 onStateSelected = { previewState = it },
@@ -253,8 +318,32 @@ fun FloatingAssistantStudioScreen(
                     .padding(16.dp)
             ) {
                 when (selectedTab) {
-                    0 -> PresetsTab(currentSettings) { currentSettings = it }
-                    1 -> BubbleAndIconTab(currentSettings) { currentSettings = it }
+                    0 -> PresetsTab(currentSettings) { preset ->
+                        currentSettings = preset
+                        if (preset.iconMode != "CUSTOM_IMAGE") {
+                            pendingClearCustomIcon = false
+                        }
+                    }
+                    1 -> BubbleAndIconTab(
+                        settings = currentSettings,
+                        hasCustomBitmap = draftCustomBitmap != null,
+                        onUploadIconClick = {
+                            iconPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        onRemoveCustomBitmap = {
+                            draftCustomBitmap = null
+                            pendingClearCustomIcon = true
+                            currentSettings = currentSettings.copy(
+                                iconMode = "GLYPH",
+                                useCustomImage = false,
+                                customImageUri = null,
+                                presetName = "Custom"
+                            )
+                        },
+                        onUpdate = { currentSettings = it }
+                    )
                     2 -> BackgroundTab(currentSettings) { currentSettings = it }
                     3 -> OutlineTab(currentSettings) { currentSettings = it }
                     4 -> StatesTab(currentSettings) { currentSettings = it }
@@ -264,6 +353,41 @@ fun FloatingAssistantStudioScreen(
             }
         }
     }
+
+    if (showResetConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showResetConfirmDialog = false },
+            title = { Text("Reset Preview to Defaults?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "This resets your current draft preview to Original SWIFT defaults. Your saved floating bubble won't change unless you tap Save & Apply — tap Cancel anytime to keep your previous look.",
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        currentSettings = SwiftFloatingPreferences.defaultSettings()
+                        draftCustomBitmap = null
+                        pendingClearCustomIcon = true
+                        showResetConfirmDialog = false
+                        Toast.makeText(context, "Draft reset to defaults (tap Save to apply)", Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier.testTag("floating_studio_reset_confirm")
+                ) {
+                    Text("Reset Draft")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showResetConfirmDialog = false },
+                    modifier = Modifier.testTag("floating_studio_reset_dismiss")
+                ) {
+                    Text("Keep Editing")
+                }
+            }
+        )
+    }
 }
 
 // ==========================================
@@ -272,6 +396,10 @@ fun FloatingAssistantStudioScreen(
 @Composable
 private fun LiveAssistantPreviewCard(
     settings: FloatingCustomizationSettings,
+    customBitmap: Bitmap?,
+    isSyncPulsing: Boolean,
+    previewSyncPulse: Boolean,
+    onToggleSyncPulse: () -> Unit,
     activeState: AssistantOverlayState,
     showPanel: Boolean,
     onStateSelected: (AssistantOverlayState) -> Unit,
@@ -330,6 +458,8 @@ private fun LiveAssistantPreviewCard(
                     // FLOATING BUBBLE PREVIEW
                     PreviewBubbleView(
                         settings = settings,
+                        customBitmap = customBitmap,
+                        isSyncPulsing = isSyncPulsing,
                         activeState = activeState,
                         onClick = onTogglePanel
                     )
@@ -344,13 +474,22 @@ private fun LiveAssistantPreviewCard(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // STATE SELECTOR CHIPS
-            Text(
-                "Test State Visuals:",
-                fontSize = 10.sp,
-                color = Color.Gray,
-                modifier = Modifier.align(Alignment.Start)
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "Test State Visuals:",
+                    fontSize = 10.sp,
+                    color = Color.Gray
+                )
+                FilterChip(
+                    selected = previewSyncPulse,
+                    onClick = onToggleSyncPulse,
+                    label = { Text("Test Sync Pulse", fontSize = 10.sp) }
+                )
+            }
 
             Row(
                 modifier = Modifier
@@ -379,6 +518,8 @@ private fun LiveAssistantPreviewCard(
 @Composable
 private fun PreviewBubbleView(
     settings: FloatingCustomizationSettings,
+    customBitmap: Bitmap?,
+    isSyncPulsing: Boolean,
     activeState: AssistantOverlayState,
     onClick: () -> Unit
 ) {
@@ -426,6 +567,7 @@ private fun PreviewBubbleView(
     Box(
         modifier = Modifier
             .size(bubbleSize)
+            .syncPulse(isSyncPulsing)
             .shadow(
                 elevation = (settings.panelShadowElevationDp / 2).dp,
                 shape = bubbleShape,
@@ -443,16 +585,40 @@ private fun PreviewBubbleView(
             .btnBounce(),
         contentAlignment = Alignment.Center
     ) {
-        val textColor = try { Color(android.graphics.Color.parseColor(settings.textColor)) } catch (e: Exception) { Color.White }
-        Text(
-            text = settings.customIconName.ifBlank { "SW" },
-            color = textColor,
-            fontSize = (15f * settings.fontScale).sp,
-            fontWeight = FontWeight.ExtraBold,
-            modifier = Modifier
-                .alpha(settings.imageOpacity)
-                .scale(settings.imageScale)
-        )
+        val mode = settings.iconMode.uppercase()
+        if (mode == "CUSTOM_IMAGE" && customBitmap != null) {
+            Image(
+                bitmap = customBitmap.asImageBitmap(),
+                contentDescription = "Custom Floating Icon",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .alpha(settings.imageOpacity)
+                    .scale(settings.imageScale)
+            )
+        } else if (mode == "LOGO") {
+            Image(
+                painter = painterResource(id = R.drawable.swift_logo),
+                contentDescription = "SWIFT Brand Logo",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(10.dp)
+                    .alpha(settings.imageOpacity)
+                    .scale(settings.imageScale)
+            )
+        } else {
+            val textColor = try { Color(android.graphics.Color.parseColor(settings.textColor)) } catch (e: Exception) { Color.White }
+            Text(
+                text = settings.customIconName.ifBlank { "SW" },
+                color = textColor,
+                fontSize = (15f * settings.fontScale).sp,
+                fontWeight = FontWeight.ExtraBold,
+                modifier = Modifier
+                    .alpha(settings.imageOpacity)
+                    .scale(settings.imageScale)
+            )
+        }
     }
 }
 
@@ -637,6 +803,9 @@ private fun PresetsTab(
 @Composable
 private fun BubbleAndIconTab(
     settings: FloatingCustomizationSettings,
+    hasCustomBitmap: Boolean,
+    onUploadIconClick: () -> Unit,
+    onRemoveCustomBitmap: () -> Unit,
     onUpdate: (FloatingCustomizationSettings) -> Unit
 ) {
     SectionHeader("Bubble Shape")
@@ -671,17 +840,73 @@ private fun BubbleAndIconTab(
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     Spacer(modifier = Modifier.height(16.dp))
 
-    SectionHeader("Icon / Glyph")
-    val iconOptions = listOf("SW", "⚡", "🎙️", "⭐", "🤖", "🔥")
+    SectionHeader("Floating App Icon Mode")
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        iconOptions.forEach { icon ->
-            val isSelected = settings.customIconName == icon
+        FilterChip(
+            selected = settings.iconMode == "GLYPH",
+            onClick = { onUpdate(settings.copy(iconMode = "GLYPH", useCustomImage = false, presetName = "Custom")) },
+            label = { Text("SW & Glyphs", fontSize = 11.sp) },
+            modifier = Modifier.weight(1f).testTag("icon_mode_glyph")
+        )
+        FilterChip(
+            selected = settings.iconMode == "LOGO",
+            onClick = { onUpdate(settings.copy(iconMode = "LOGO", useCustomImage = false, presetName = "Custom")) },
+            label = { Text("SWIFT Logo", fontSize = 11.sp) },
+            modifier = Modifier.weight(1f).testTag("icon_mode_logo")
+        )
+        FilterChip(
+            selected = settings.iconMode == "CUSTOM_IMAGE",
+            onClick = {
+                if (hasCustomBitmap) {
+                    onUpdate(settings.copy(iconMode = "CUSTOM_IMAGE", useCustomImage = true, presetName = "Custom"))
+                } else {
+                    onUploadIconClick()
+                }
+            },
+            label = { Text("Custom Photo", fontSize = 11.sp) },
+            modifier = Modifier.weight(1f).testTag("icon_mode_custom")
+        )
+    }
+
+    Spacer(modifier = Modifier.height(10.dp))
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Button(
+            onClick = onUploadIconClick,
+            modifier = Modifier.weight(1f).testTag("upload_floating_icon_button")
+        ) {
+            Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(if (hasCustomBitmap) "Change Uploaded Icon" else "Upload Floating Icon", fontSize = 12.sp)
+        }
+        if (hasCustomBitmap) {
+            OutlinedButton(
+                onClick = onRemoveCustomBitmap,
+                border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.6f)),
+                modifier = Modifier.testTag("remove_floating_icon_button")
+            ) {
+                Icon(Icons.Default.DeleteOutline, contentDescription = "Remove custom floating icon", tint = Color(0xFFEF4444), modifier = Modifier.size(18.dp))
+            }
+        }
+    }
+
+    Spacer(modifier = Modifier.height(14.dp))
+    SectionHeader("Monogram & Glyph Badges")
+    LazyRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        items(SwiftFloatingPreferences.FLOATING_ICON_OPTIONS) { icon ->
+            val isSelected = settings.iconMode == "GLYPH" && settings.customIconName == icon
             Box(
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
                     .background(if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surface)
                     .border(
@@ -689,7 +914,16 @@ private fun BubbleAndIconTab(
                         if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
                         CircleShape
                     )
-                    .clickable { onUpdate(settings.copy(customIconName = icon, presetName = "Custom")) },
+                    .clickable {
+                        onUpdate(
+                            settings.copy(
+                                iconMode = "GLYPH",
+                                useCustomImage = false,
+                                customIconName = icon,
+                                presetName = "Custom"
+                            )
+                        )
+                    },
                 contentAlignment = Alignment.Center
             ) {
                 Text(icon, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)

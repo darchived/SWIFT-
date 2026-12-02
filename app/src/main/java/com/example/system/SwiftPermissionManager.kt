@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -45,6 +46,8 @@ class SwiftPermissionManager(private val context: Context) {
         const val ID_NOTIFICATIONS = "notifications"
         const val ID_NEARBY_DEVICES = "nearby_devices"
         const val ID_OVERLAY = "overlay"
+        const val ID_ACCESSIBILITY = "accessibility"
+        const val ID_NOTIFICATION_LISTENER = "notification_listener"
     }
 
     private val _permissions = MutableStateFlow<List<SwiftPermissionItem>>(emptyList())
@@ -59,6 +62,8 @@ class SwiftPermissionManager(private val context: Context) {
     }
 
     fun refreshAll() {
+        val a11yGranted = SwiftAccessibilityService.isEnabled(context)
+        val notifListenerGranted = SwiftNotificationListenerService.isEnabled(context)
         val list = mutableListOf(
             SwiftPermissionItem(
                 id = ID_MICROPHONE,
@@ -67,7 +72,7 @@ class SwiftPermissionManager(private val context: Context) {
                 manifestPermission = Manifest.permission.RECORD_AUDIO,
                 description = "Required for voice commands, wake-word spotting, and speech recognition.",
                 whyNeeded = "SWIFT listens for your spoken instructions (\"Swift\" or \"Swifty\") and converts speech to text. Never records without your knowledge.",
-                swiftModule = "Voice Assistant",
+                swiftModule = "Voice Assistant & Audio Recorder",
                 isOptional = false,
                 isGranted = isPermissionGranted(Manifest.permission.RECORD_AUDIO),
                 statusText = if (isPermissionGranted(Manifest.permission.RECORD_AUDIO)) "Allowed only while in use" else "Not allowed"
@@ -77,7 +82,7 @@ class SwiftPermissionManager(private val context: Context) {
                 name = "Camera",
                 category = "Camera",
                 manifestPermission = Manifest.permission.CAMERA,
-                description = "Used when capturing photos for visual AI analysis and troubleshooting.",
+                description = "Used when capturing photos for visual AI analysis, flashlight torch control, and troubleshooting.",
                 whyNeeded = "Allows you to snap photos of documents, error screens, or objects to ask SWIFT questions about them.",
                 swiftModule = "Visual Assistant & Camera",
                 isOptional = true,
@@ -90,7 +95,7 @@ class SwiftPermissionManager(private val context: Context) {
                 category = "Location",
                 manifestPermission = Manifest.permission.ACCESS_FINE_LOCATION,
                 description = "Used for location-dependent queries, local recommendations, and weather.",
-                whyNeeded = "Enables SWIFT to provide local forecasts, directions, and geographic context when you ask location-specific questions.",
+                whyNeeded = "Enables SWIFT to provide local forecasts, coordinates, and geographic context when you ask location-specific questions.",
                 swiftModule = "Location Assistant",
                 isOptional = true,
                 isGranted = isPermissionGranted(Manifest.permission.ACCESS_FINE_LOCATION) || isPermissionGranted(Manifest.permission.ACCESS_COARSE_LOCATION),
@@ -100,46 +105,38 @@ class SwiftPermissionManager(private val context: Context) {
                 id = ID_PHOTOS_VIDEOS,
                 name = "Photos and videos",
                 category = "Photos and videos",
-                manifestPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) Manifest.permission.READ_MEDIA_IMAGES else null,
-                description = "Used to pick media for AI editing, wallpapers, and image explanation.",
-                whyNeeded = "SWIFT prefers Android's zero-permission Photo Picker. Granting read access allows browsing recent device gallery items.",
-                swiftModule = "AI Editor & Wallpaper",
+                manifestPermission = null,
+                description = "Used to pick media for AI editing, avatars, floating icons, and wallpapers.",
+                whyNeeded = "SWIFT uses Android's zero-permission Photo Picker so no broad media library permission is required.",
+                swiftModule = "AI Editor, Avatar & Wallpaper",
                 isOptional = true,
-                isGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    isPermissionGranted(Manifest.permission.READ_MEDIA_IMAGES)
-                } else {
-                    true // Uses Photo Picker / SAF
-                },
-                statusText = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && isPermissionGranted(Manifest.permission.READ_MEDIA_IMAGES)) "Allowed" else "Managed via Photo Picker"
+                isGranted = true,
+                statusText = "Managed via Photo Picker"
             ),
             SwiftPermissionItem(
                 id = ID_FILES_DOCS,
-                name = "Files and all storage access",
+                name = "All Files & Documents Access",
                 category = "Files and media",
-                manifestPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) null else Manifest.permission.READ_EXTERNAL_STORAGE,
-                isSpecialSetting = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R,
-                description = "Used to search, read, edit, and organize files, scripts, and documents on your phone.",
-                whyNeeded = "Allows SWIFT to find downloaded files, read PDFs/scripts, inspect code errors, and save summaries.",
-                swiftModule = "File Assistant",
-                isOptional = false,
-                isGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    android.os.Environment.isExternalStorageManager()
+                manifestPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    Manifest.permission.MANAGE_EXTERNAL_STORAGE
                 } else {
-                    isPermissionGranted(Manifest.permission.READ_EXTERNAL_STORAGE)
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE
                 },
-                statusText = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    if (android.os.Environment.isExternalStorageManager()) "Allowed (All Files)" else "Not allowed"
-                } else {
-                    if (isPermissionGranted(Manifest.permission.READ_EXTERNAL_STORAGE)) "Allowed" else "Not allowed"
-                }
+                isSpecialSetting = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R,
+                description = "Allows SWIFT to read, organize, and manage files, downloads, and documents across device folders.",
+                whyNeeded = "Required by Universal File Explorer and direct document workflows on Android 11+ (All files access toggle).",
+                swiftModule = "Universal File Explorer",
+                isOptional = true,
+                isGranted = hasAllFilesAccess(),
+                statusText = if (hasAllFilesAccess()) "Allowed (All files access)" else "Not allowed"
             ),
             SwiftPermissionItem(
                 id = ID_NOTIFICATIONS,
                 name = "Notifications",
                 category = "Notifications",
                 manifestPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) Manifest.permission.POST_NOTIFICATIONS else null,
-                description = "Used for reminders, task alerts, and background assistant status.",
-                whyNeeded = "Shows a persistent notification when the floating assistant or voice wake service is active, and alerts you for reminders.",
+                description = "Used for reminders, task alerts, screen recording status, and background assistant status.",
+                whyNeeded = "Shows a persistent notification when the floating assistant or screen capture service is active, and alerts you for reminders.",
                 swiftModule = "Notifications & Reminders",
                 isOptional = true,
                 isGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -153,18 +150,21 @@ class SwiftPermissionManager(private val context: Context) {
             ),
             SwiftPermissionItem(
                 id = ID_NEARBY_DEVICES,
-                name = "Nearby devices",
+                name = "Nearby devices (Bluetooth & Wi-Fi)",
                 category = "Nearby devices",
                 manifestPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Manifest.permission.BLUETOOTH_CONNECT else null,
-                description = "Used to connect to supported Bluetooth audio or IoT accessories.",
-                whyNeeded = "Allows SWIFT to route audio to Bluetooth headsets and interact with external device controls.",
-                swiftModule = "Bluetooth Integration",
+                description = "Used to scan nearby Bluetooth & Wi-Fi devices and connect audio or IoT accessories.",
+                whyNeeded = "Allows SWIFT to scan nearby Bluetooth LE/Classic devices, Wi-Fi networks, and route audio.",
+                swiftModule = "Bluetooth & Wi-Fi Scanner",
                 isOptional = true,
                 isGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    isPermissionGranted(Manifest.permission.BLUETOOTH_CONNECT)
+                    isPermissionGranted(Manifest.permission.BLUETOOTH_CONNECT) &&
+                        isPermissionGranted(Manifest.permission.BLUETOOTH_SCAN)
                 } else true,
                 statusText = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    if (isPermissionGranted(Manifest.permission.BLUETOOTH_CONNECT)) "Allowed" else "Not allowed"
+                    if (isPermissionGranted(Manifest.permission.BLUETOOTH_CONNECT) &&
+                        isPermissionGranted(Manifest.permission.BLUETOOTH_SCAN)
+                    ) "Allowed (Connect & Scan)" else "Not allowed"
                 } else "Allowed"
             ),
             SwiftPermissionItem(
@@ -179,6 +179,32 @@ class SwiftPermissionManager(private val context: Context) {
                 isOptional = false,
                 isGranted = Settings.canDrawOverlays(context),
                 statusText = if (Settings.canDrawOverlays(context)) "Allowed" else "Not allowed"
+            ),
+            SwiftPermissionItem(
+                id = ID_ACCESSIBILITY,
+                name = "Accessibility UI Control",
+                category = "Special permissions",
+                manifestPermission = null,
+                isSpecialSetting = true,
+                description = "Authorizes SWIFT to tap buttons, scroll pages, type text, press Home/Back, and take instant screenshots (Android 11+).",
+                whyNeeded = "Android requires explicit Accessibility Service enablement for hands-free UI gestures and direct screenshots without extra popups.",
+                swiftModule = "Hands-Free UI Interaction",
+                isOptional = true,
+                isGranted = a11yGranted,
+                statusText = if (a11yGranted) "Enabled in Accessibility Settings" else "Off (Tap to enable)"
+            ),
+            SwiftPermissionItem(
+                id = ID_NOTIFICATION_LISTENER,
+                name = "Notification & Media Session Access",
+                category = "Special permissions",
+                manifestPermission = null,
+                isSpecialSetting = true,
+                description = "Lets SWIFT read active phone notifications, dismiss alerts when asked, and inspect playing track metadata.",
+                whyNeeded = "Required by Android to read incoming notifications and read/control active Spotify or YouTube MediaSessions.",
+                swiftModule = "Notification & Media Controller",
+                isOptional = true,
+                isGranted = notifListenerGranted,
+                statusText = if (notifListenerGranted) "Enabled in Notification Access" else "Off (Tap to enable)"
             )
         )
         _permissions.value = list
@@ -192,6 +218,18 @@ class SwiftPermissionManager(private val context: Context) {
     fun isCameraGranted(): Boolean = isPermissionGranted(Manifest.permission.CAMERA)
     fun isLocationGranted(): Boolean = isPermissionGranted(Manifest.permission.ACCESS_FINE_LOCATION) || isPermissionGranted(Manifest.permission.ACCESS_COARSE_LOCATION)
     fun isOverlayGranted(): Boolean = Settings.canDrawOverlays(context)
+    fun hasAllFilesAccess(): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Environment.isExternalStorageManager()
+            } else {
+                isPermissionGranted(Manifest.permission.READ_EXTERNAL_STORAGE) &&
+                    isPermissionGranted(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
 
     fun getCoreUngrantedPermissions(): List<String> {
         val needed = mutableListOf<String>()
@@ -208,7 +246,27 @@ class SwiftPermissionManager(private val context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !isPermissionGranted(Manifest.permission.POST_NOTIFICATIONS)) {
             needed.add(Manifest.permission.POST_NOTIFICATIONS)
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (!isPermissionGranted(Manifest.permission.BLUETOOTH_CONNECT)) {
+                needed.add(Manifest.permission.BLUETOOTH_CONNECT)
+            }
+            if (!isPermissionGranted(Manifest.permission.BLUETOOTH_SCAN)) {
+                needed.add(Manifest.permission.BLUETOOTH_SCAN)
+            }
+        }
         return needed
+    }
+
+    fun getNearbyScanPermissions(): List<String> {
+        val list = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            list.add(Manifest.permission.BLUETOOTH_CONNECT)
+            list.add(Manifest.permission.BLUETOOTH_SCAN)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            list.add(Manifest.permission.NEARBY_WIFI_DEVICES)
+        }
+        return list
     }
 
     fun showRationale(item: SwiftPermissionItem) {
@@ -249,27 +307,55 @@ class SwiftPermissionManager(private val context: Context) {
     }
 
     /**
-     * Opens official Android All Files Access Settings for Android 11+ (API 30+)
+     * Opens official Android All Files Access settings screen for SWIFT so the user can toggle the switch ON.
      */
     fun openAllFilesAccessSettings() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             try {
-                val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
-                    data = Uri.parse("package:${context.packageName}")
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    Uri.parse("package:${context.packageName}")
+                ).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 context.startActivity(intent)
-            } catch (e: Exception) {
-                try {
-                    val fallback = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    context.startActivity(fallback)
-                } catch (e2: Exception) {
-                    openAppSettings()
-                }
+                return
+            } catch (_: Exception) {
             }
-        } else {
+            try {
+                val fallback = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(fallback)
+                return
+            } catch (_: Exception) {
+            }
+        }
+        openAppSettings()
+    }
+
+    /**
+     * Opens official Android Downloads / Files viewer.
+     */
+    fun openFilesViewer() {
+        try {
+            val intent = Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        } catch (_: Exception) {
+            openAppSettings()
+        }
+    }
+
+    fun openAccessibilitySettings() {
+        if (!SwiftAccessibilityService.openAccessibilitySettings(context)) {
+            openAppSettings()
+        }
+    }
+
+    fun openNotificationListenerSettings() {
+        if (!SwiftNotificationListenerService.openNotificationListenerSettings(context)) {
             openAppSettings()
         }
     }

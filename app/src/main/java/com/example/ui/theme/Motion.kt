@@ -518,3 +518,35 @@ fun AnimatedSuccessCheckmark(
         }
     }
 }
+
+/**
+ * Subtle sync pulse modifier for floating assistant controls & indicators during active cloud sync.
+ */
+fun Modifier.syncPulse(isSyncing: Boolean): Modifier = composed {
+    if (!isSyncing) return@composed this
+    val transition = rememberInfiniteTransition(label = "swiftSyncPulse")
+    val pulseScale by transition.animateFloat(
+        initialValue = 1.0f,
+        targetValue = 1.08f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 650, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "syncPulseScale"
+    )
+    val pulseAlpha by transition.animateFloat(
+        initialValue = 1.0f,
+        targetValue = 0.78f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 650, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "syncPulseAlpha"
+    )
+    this.graphicsLayer {
+        scaleX = pulseScale
+        scaleY = pulseScale
+        alpha = pulseAlpha
+    }
+}
+

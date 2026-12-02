@@ -17,23 +17,14 @@ android {
     applicationId = "com.st3rlight.swiftassistant"
     minSdk = 24
     targetSdk = 34
-    versionCode = 28
-    versionName = "2.8"
+    versionCode = 45
+    versionName = "3.4.0"
 
-    // Secrets Gradle Plugin automatically populates SUPABASE_URL, SUPABASE_ANON_KEY,
-    // SUPABASE_GOOGLE_WEB_CLIENT_ID, and ELEVENLABS_API_KEY from .env (with .env.example defaults).
-    // Only override if explicitly injected via process environment variables.
-    System.getenv("SUPABASE_URL")?.takeIf { it.isNotBlank() }?.let {
-      buildConfigField("String", "SUPABASE_URL", "\"$it\"")
-    }
-    System.getenv("SUPABASE_ANON_KEY")?.takeIf { it.isNotBlank() }?.let {
-      buildConfigField("String", "SUPABASE_ANON_KEY", "\"$it\"")
-    }
-    System.getenv("SUPABASE_GOOGLE_WEB_CLIENT_ID")?.takeIf { it.isNotBlank() }?.let {
-      buildConfigField("String", "SUPABASE_GOOGLE_WEB_CLIENT_ID", "\"$it\"")
-    }
     System.getenv("ELEVENLABS_API_KEY")?.takeIf { it.isNotBlank() }?.let {
       buildConfigField("String", "ELEVENLABS_API_KEY", "\"$it\"")
+    }
+    System.getenv("OPENAI_API_KEY")?.takeIf { it.isNotBlank() }?.let {
+      buildConfigField("String", "OPENAI_API_KEY", "\"$it\"")
     }
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -60,7 +51,8 @@ android {
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = false
+      isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
@@ -130,10 +122,12 @@ dependencies {
   implementation(libs.androidx.credentials)
   implementation(libs.androidx.credentials.play.services)
   implementation(libs.googleid)
+  implementation(libs.androidx.security.crypto)
   implementation(libs.firebase.appcheck.recaptcha)
   implementation(libs.firebase.appcheck.debug)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
+  implementation(libs.kotlinx.serialization.json)
   implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)

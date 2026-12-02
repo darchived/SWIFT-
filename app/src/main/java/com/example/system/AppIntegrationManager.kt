@@ -159,7 +159,25 @@ object AppIntegrationManager {
     }
 
     /**
-     * Opens All Files Access settings on Android 11+ (API 30+) so SWIFT can manage files.
+     * Checks whether full All Files Access (MANAGE_EXTERNAL_STORAGE on API 30+, or WRITE_EXTERNAL_STORAGE on API <= 29) is granted.
+     */
+    fun hasAllFilesAccess(context: Context): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                android.os.Environment.isExternalStorageManager()
+            } else {
+                androidx.core.content.ContextCompat.checkSelfPermission(
+                    context,
+                    android.Manifest.permission.WRITE_EXTERNAL_STORAGE
+                ) == PackageManager.PERMISSION_GRANTED
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /**
+     * Opens official Android All Files Access settings screen for SWIFT so user can toggle it on.
      */
     fun openAllFilesAccessSettings(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -171,21 +189,35 @@ object AppIntegrationManager {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 context.startActivity(intent)
-            } catch (e: Exception) {
-                try {
-                    val fallback = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    context.startActivity(fallback)
-                } catch (e2: Exception) {
-                    val appSettings = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                        data = Uri.fromParts("package", context.packageName, null)
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    context.startActivity(appSettings)
-                }
+                return
+            } catch (_: Exception) {
             }
-        } else {
+            try {
+                val fallback = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(fallback)
+                return
+            } catch (_: Exception) {
+            }
+        }
+        val appSettings = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.fromParts("package", context.packageName, null)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(appSettings)
+    }
+
+    /**
+     * Opens Android Downloads / Files viewer safely without requiring restricted All Files Access.
+     */
+    fun openFilesViewer(context: Context) {
+        try {
+            val intent = Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        } catch (_: Exception) {
             val appSettings = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
                 data = Uri.fromParts("package", context.packageName, null)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -272,19 +304,7 @@ object AppIntegrationManager {
             return AppLaunchResult(false, "", "No application or target specified.")
         }
 
-        var lowerQuery = cleanQuery.lowercase()
-
-        // 0. Intelligent Typo Correction & Speech-to-text normalizations
-        lowerQuery = when {
-            lowerQuery == "row blocks" || lowerQuery == "rowblocks" || lowerQuery == "roblx" || lowerQuery.contains("roblox") -> "roblox"
-            lowerQuery == "youtub" || lowerQuery == "yt" || lowerQuery == "u tube" || lowerQuery.contains("youtube") -> "youtube"
-            lowerQuery == "mine craft" || lowerQuery == "mincraft" || lowerQuery.contains("minecraft") -> "minecraft"
-            lowerQuery == "discrd" || lowerQuery == "discor" || lowerQuery.contains("discord") -> "discord"
-            lowerQuery == "tik tok" || lowerQuery.contains("tiktok") -> "tiktok"
-            lowerQuery == "whats app" || lowerQuery.contains("whatsapp") -> "whatsapp"
-            lowerQuery == "cap cut" || lowerQuery.contains("capcut") -> "capcut"
-            else -> lowerQuery
-        }
+        var lowerQuery = com.example.data.ai.SwiftSemanticDictionary.normalizeAppQuery(cleanQuery)
 
         // 1. Device Controls & System Targets
         if (lowerQuery.contains("flashlight") || lowerQuery.contains("torch")) {
@@ -356,7 +376,7 @@ object AppIntegrationManager {
             }
         }
 
-        // 2. Dynamic Installed Application Resolution via PackageManager
+        // 2. Dynamic Installed Application Resolution via PackageManager + Fuzzy Matching
         val pm = context.packageManager
         val mainIntent = Intent(Intent.ACTION_MAIN, null).apply {
             addCategory(Intent.CATEGORY_LAUNCHER)
@@ -385,6 +405,23 @@ object AppIntegrationManager {
         if (match == null) {
             match = resolveList.firstOrNull {
                 it.activityInfo.packageName.lowercase().contains(lowerQuery)
+            }
+        }
+
+        // High-confidence fuzzy match across installed launchable apps
+        if (match == null) {
+            val candidates = resolveList.map {
+                com.example.data.ai.FuzzyCandidate(
+                    displayName = it.loadLabel(pm).toString().trim(),
+                    identifier = it.activityInfo.packageName,
+                    resourceType = "installed_app",
+                    score = 0.0
+                )
+            }
+            val fuzzy = com.example.data.ai.SwiftSemanticDictionary.fuzzyMatch(lowerQuery, candidates)
+            if (fuzzy.confidence == com.example.data.ai.FuzzyMatchConfidence.HIGH && fuzzy.bestMatch != null) {
+                val pkgTarget = fuzzy.bestMatch.identifier
+                match = resolveList.firstOrNull { it.activityInfo.packageName == pkgTarget }
             }
         }
 
@@ -446,13 +483,103 @@ object AppIntegrationManager {
         }
     }
 
-    data class ActionResult(val success: Boolean, val message: String)
+    data class ActionResult(
+        val success: Boolean,
+        val message: String,
+        val requiresMediaProjectionConsent: Boolean = false
+    )
+
+    fun returnToSwiftApp(context: Context): Boolean {
+        return try {
+            val launchIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)?.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
+            if (launchIntent != null) {
+                context.startActivity(launchIntent)
+                true
+            } else {
+                false
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun openSystemSettingsPage(context: Context, settingName: String): ActionResult {
+        val clean = settingName.lowercase().trim()
+        val intent = when {
+            clean.contains("wifi") || clean.contains("wi-fi") -> Intent(Settings.ACTION_WIFI_SETTINGS)
+            clean.contains("bluetooth") || clean.contains("bt") -> Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
+            clean.contains("display") || clean.contains("brightness") || clean.contains("screen") -> Intent(Settings.ACTION_DISPLAY_SETTINGS)
+            clean.contains("sound") || clean.contains("volume") || clean.contains("audio") -> Intent(Settings.ACTION_SOUND_SETTINGS)
+            clean.contains("location") || clean.contains("gps") -> Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+            clean.contains("battery") || clean.contains("power") -> Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS)
+            clean.contains("notification listener") || clean.contains("notification access") -> Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+            clean.contains("notification") -> Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            }
+            clean.contains("accessibility") -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+            clean.contains("overlay") || clean.contains("draw over") -> Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:${context.packageName}")
+            )
+            clean.contains("all files") || clean.contains("storage") -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${context.packageName}"))
+                } else {
+                    Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS)
+                }
+            }
+            clean.contains("app") || clean.contains("details") -> Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", context.packageName, null)
+            )
+            clean.contains("security") || clean.contains("privacy") -> Intent(Settings.ACTION_SECURITY_SETTINGS)
+            clean.contains("date") || clean.contains("time") -> Intent(Settings.ACTION_DATE_SETTINGS)
+            else -> Intent(Settings.ACTION_SETTINGS)
+        }.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+
+        return try {
+            context.startActivity(intent)
+            ActionResult(true, "Opened ${settingName.ifBlank { "Android System" }} settings.")
+        } catch (e: Exception) {
+            try {
+                context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                ActionResult(true, "Opened general Android settings.")
+            } catch (_: Exception) {
+                ActionResult(false, "Unable to open settings: ${e.message}")
+            }
+        }
+    }
 
     fun startScreenRecording(context: Context): ActionResult {
-        return ActionResult(true, "Screen recording workflow initiated.")
+        if (SwiftScreenCaptureService.captureStatus.value.isRecording) {
+            return ActionResult(
+                success = true,
+                message = "Screen recording is already running (${SwiftScreenCaptureService.captureStatus.value.statusMessage})."
+            )
+        }
+        return ActionResult(
+            success = false,
+            message = "Android requires MediaProjection screen capture consent before starting screen recording.",
+            requiresMediaProjectionConsent = true
+        )
     }
 
     fun stopScreenRecording(context: Context): ActionResult {
-        return ActionResult(true, "Screen recording stopped and saved.")
+        val stopped = SwiftScreenCaptureService.stopScreenRecording(context)
+        return if (stopped) {
+            val savedPath = SwiftScreenCaptureService.captureStatus.value.lastSavedRecordingPath
+            ActionResult(
+                success = true,
+                message = if (savedPath != null) "Screen recording stopped and saved to Movies/SWIFT Recordings ($savedPath)."
+                else "Stopping screen recording and saving MP4 to Movies/SWIFT Recordings."
+            )
+        } else {
+            ActionResult(
+                success = false,
+                message = "No active SWIFT screen recording is running."
+            )
+        }
     }
 }

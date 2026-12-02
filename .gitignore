@@ -22,3 +22,17 @@ debug.keystore
 .build-outputs/
 *.mp4
 public/assets/
+__pycache__/
+*.py[cod]
+.venv/
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+swift-web/node_modules/
+swift-web/dist/
+windows-companion/bin/
+windows-companion/obj/
+windows-companion/publish/
+backups/
+release_artifacts/
+

@@ -43,7 +43,7 @@ open class SwiftAiRepository(private val context: Context? = null) {
         prompt: String,
         onPartialText: (String) -> Unit = {}
     ): AiResponseResult {
-        return swiftAiService.sendMessageDetailed(prompt, onPartialText)
+        return swiftAiService.sendMessageDetailed(prompt, onPartialText = onPartialText)
     }
 
     /**

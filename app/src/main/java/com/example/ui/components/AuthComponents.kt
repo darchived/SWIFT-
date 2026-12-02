@@ -2,8 +2,6 @@ package com.example.ui.components
 
 import android.app.Activity
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import android.util.Log
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -38,10 +36,13 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
+import com.example.data.auth.AuthDiagStage
 import com.example.data.auth.AuthFlowOutcome
+import com.example.data.auth.SwiftAuthDiagnostics
 import com.example.data.auth.SwiftAuthManager
-import com.example.data.supabase.SupabaseConfigProvider
+import com.example.data.security.SwiftKeyConfigProvider
 import com.example.ui.theme.btnBounce
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -50,8 +51,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.security.MessageDigest
-import java.util.UUID
 
 @Composable
 fun GoogleSignInButton(
@@ -67,7 +66,7 @@ fun GoogleSignInButton(
     Button(
         onClick = {
             isLoading = true
-            startRealGoogleSignIn(
+            startFirebaseGoogleSignIn(
                 context = context,
                 credentialManager = credentialManager,
                 authManager = authManager,
@@ -106,7 +105,7 @@ fun GoogleSignInButton(
                 )
                 Spacer(modifier = Modifier.width(10.dp))
                 Text(
-                    text = "Continue with Google",
+                    text = "Continue with Google Email",
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = Color.Black
@@ -116,7 +115,7 @@ fun GoogleSignInButton(
     }
 }
 
-private fun startRealGoogleSignIn(
+private fun startFirebaseGoogleSignIn(
     context: Context,
     credentialManager: CredentialManager,
     authManager: SwiftAuthManager,
@@ -124,31 +123,40 @@ private fun startRealGoogleSignIn(
     onComplete: (AuthFlowOutcome?) -> Unit
 ) {
     if (!authManager.isBackendConfigured()) {
+        SwiftAuthDiagnostics.record(
+            stage = AuthDiagStage.GOOGLE_CREDENTIAL,
+            success = false,
+            errorCategory = "MISCONFIGURED",
+            detail = "Google sign-in blocked: Firebase build configuration missing"
+        )
         onComplete(
             AuthFlowOutcome.Error(
-                "Supabase is not configured. Add SUPABASE_URL and SUPABASE_ANON_KEY first."
+                "Firebase Auth & Firestore configuration is missing in this build."
             )
         )
         return
     }
 
-    val cfg = SupabaseConfigProvider.load(context)
-    val webClientId = cfg.googleWebClientId
+    val webClientId = SwiftKeyConfigProvider.getGoogleWebClientId(context)
     if (webClientId.isBlank()) {
-        // Fall back to official browser PKCE Google OAuth through Supabase if Google Web Client ID isn't bundled
-        launchBrowserGoogleOAuth(context, authManager, onComplete)
+        SwiftAuthDiagnostics.record(
+            stage = AuthDiagStage.GOOGLE_CREDENTIAL,
+            success = false,
+            errorCategory = "NO_WEB_CLIENT_ID",
+            detail = "Missing default_web_client_id string resource"
+        )
+        onComplete(
+            AuthFlowOutcome.Error(
+                "Google Sign-In client ID (default_web_client_id) is missing in this build."
+            )
+        )
         return
     }
 
-    val rawNonce = UUID.randomUUID().toString()
-    val hashedNonce = MessageDigest.getInstance("SHA-256")
-        .digest(rawNonce.toByteArray(Charsets.UTF_8))
-        .joinToString("") { "%02x".format(it) }
-
-    val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = webClientId)
-        .setNonce(hashedNonce)
+    val signInOption = GetSignInWithGoogleOption.Builder(webClientId).build()
+    val request = GetCredentialRequest.Builder()
+        .addCredentialOption(signInOption)
         .build()
-    val request = GetCredentialRequest.Builder().addCredentialOption(signInOption).build()
 
     scope.launch {
         try {
@@ -161,44 +169,74 @@ private fun startRealGoogleSignIn(
             val credential = result.credential
             if (credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val googleCred = GoogleIdTokenCredential.createFrom(credential.data)
+                SwiftAuthDiagnostics.record(
+                    stage = AuthDiagStage.GOOGLE_CREDENTIAL,
+                    success = true,
+                    detail = "CredentialManager returned Google ID token; authenticating with Firebase Auth"
+                )
                 val outcome = authManager.completeGoogleIdTokenSignIn(
                     idToken = googleCred.idToken,
-                    rawNonce = rawNonce,
                     displayNameHint = googleCred.displayName ?: googleCred.id.substringBefore("@")
                 )
                 onComplete(outcome)
             } else {
+                SwiftAuthDiagnostics.record(
+                    stage = AuthDiagStage.GOOGLE_CREDENTIAL,
+                    success = false,
+                    errorCategory = "UNEXPECTED_CREDENTIAL",
+                    detail = "Credential type=${credential.type}"
+                )
                 onComplete(AuthFlowOutcome.Error("Unexpected credential type returned by Google."))
             }
-        } catch (_: GetCredentialCancellationException) {
+        } catch (e: GetCredentialCancellationException) {
+            Log.w("AuthComponents", "Google Sign-In cancelled by user", e)
+            SwiftAuthDiagnostics.record(
+                stage = AuthDiagStage.GOOGLE_CREDENTIAL,
+                success = false,
+                errorCategory = "USER_CANCELLED",
+                detail = "User cancelled Google CredentialManager sheet"
+            )
             onComplete(null)
-        } catch (_: NoCredentialException) {
-            launchBrowserGoogleOAuth(context, authManager, onComplete)
+        } catch (e: NoCredentialException) {
+            Log.w("AuthComponents", "No Google credentials found on device", e)
+            SwiftAuthDiagnostics.record(
+                stage = AuthDiagStage.GOOGLE_CREDENTIAL,
+                success = false,
+                errorCategory = "NO_CREDENTIAL",
+                detail = e.message ?: "No Google account available"
+            )
+            onComplete(
+                AuthFlowOutcome.Error(
+                    "No Google account is signed in on this device. Add a Google account in Android Settings and try again."
+                )
+            )
+        } catch (e: GetCredentialException) {
+            Log.e("AuthComponents", "Google CredentialManager failed", e)
+            SwiftAuthDiagnostics.record(
+                stage = AuthDiagStage.GOOGLE_CREDENTIAL,
+                success = false,
+                errorCategory = e.javaClass.simpleName,
+                detail = e.message ?: "Google credential request failed"
+            )
+            onComplete(
+                AuthFlowOutcome.Error(
+                    "Google Sign-In failed: ${e.message ?: "Try again in a moment."}"
+                )
+            )
         } catch (e: Exception) {
-            Log.w("AuthComponents", "CredentialManager fallback to Supabase Google OAuth PKCE: ${e.message}")
-            launchBrowserGoogleOAuth(context, authManager, onComplete)
+            Log.e("AuthComponents", "Unexpected error during Google Sign-In", e)
+            SwiftAuthDiagnostics.record(
+                stage = AuthDiagStage.GOOGLE_CREDENTIAL,
+                success = false,
+                errorCategory = e.javaClass.simpleName,
+                detail = e.message ?: "Unexpected Google Sign-In failure"
+            )
+            onComplete(
+                AuthFlowOutcome.Error(
+                    "Google Sign-In error: ${e.message ?: "Please try again."}"
+                )
+            )
         }
-    }
-}
-
-private fun launchBrowserGoogleOAuth(
-    context: Context,
-    authManager: SwiftAuthManager,
-    onComplete: (AuthFlowOutcome?) -> Unit
-) {
-    val oauthUrl = authManager.buildGoogleOAuthPkceUrl()
-    if (oauthUrl.isNullOrBlank()) {
-        onComplete(AuthFlowOutcome.Error("Supabase OAuth URL could not be constructed."))
-        return
-    }
-    try {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(oauthUrl)).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        context.startActivity(intent)
-        onComplete(null)
-    } catch (e: Exception) {
-        onComplete(AuthFlowOutcome.Error("Unable to open browser for Google OAuth: ${e.message}"))
     }
 }
 

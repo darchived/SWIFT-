@@ -1,5 +1,8 @@
 package com.example.system
 
+import android.animation.ObjectAnimator
+import android.animation.PropertyValuesHolder
+import android.animation.ValueAnimator
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -9,6 +12,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -24,11 +28,13 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewOutlineProvider
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -42,6 +48,9 @@ import com.example.data.ai.UserIntent
 import com.example.data.chat.SwiftChatHistoryStore
 import com.example.data.model.ChatMessage
 import com.example.data.model.ChatThread
+import com.example.data.model.CloudSyncStatus
+import com.example.data.repository.SwiftRepository
+import com.example.data.sync.SwiftCloudSyncManager
 import com.example.util.SwiftVoiceEngine
 import com.example.util.configureAppCheck
 import kotlinx.coroutines.CancellationException
@@ -118,6 +127,8 @@ class SwiftFloatingOverlayService : Service() {
     private var bubbleView: FrameLayout? = null
     private var bubbleBgDrawable: GradientDrawable? = null
     private var bubbleLogoTextView: TextView? = null
+    private var bubbleIconImageView: ImageView? = null
+    private var syncPulseAnimator: ObjectAnimator? = null
 
     private var hudOverlayView: LinearLayout? = null
     private var hudBgDrawable: GradientDrawable? = null
@@ -139,6 +150,7 @@ class SwiftFloatingOverlayService : Service() {
     private val micManager by lazy { SwiftMicrophoneManager.getInstance(this) }
     private val aiService by lazy { SwiftAiService(this) }
     private val chatStore by lazy { SwiftChatHistoryStore.getInstance(this) }
+    private val repository by lazy { SwiftRepository(this) }
     private var wakeWordDetector: SwiftWakeWordDetector? = null
 
     private val serviceScope = CoroutineScope(Dispatchers.Main + Job())
@@ -158,10 +170,18 @@ class SwiftFloatingOverlayService : Service() {
         voiceEngine = SwiftVoiceEngine(this)
         createNotificationChannel()
 
-        // Initialize Floating Customization & Power Preferences
+        // Initialize Floating Customization, Power & Voice/Language Preferences
         SwiftFloatingPreferences.init(this)
         SwiftAssistantPowerPrefs.init(this)
+        com.example.util.SwiftVoicePrefsStore.init(this)
         currentSettings = SwiftFloatingPreferences.loadSettings(this)
+
+        // Keep overlay VoiceEngine synced live with chosen language, ElevenLabs voice & pitch/speed
+        serviceScope.launch(Dispatchers.Main) {
+            com.example.util.SwiftVoicePrefsStore.prefsFlow.collect { vPrefs ->
+                voiceEngine?.applyPreferences(vPrefs, persist = false)
+            }
+        }
 
         // Acquire partial wake lock to allow keyword spotting when device screen is turned off
         try {
@@ -191,6 +211,37 @@ class SwiftFloatingOverlayService : Service() {
             chatStore.activeThread.collect { thread ->
                 renderHudThread(thread)
             }
+        }
+
+        // Subtle pulse feedback on the floating bubble whenever cloud data sync is active
+        serviceScope.launch(Dispatchers.Main) {
+            SwiftCloudSyncManager.activeSyncState.collect { snap ->
+                updateSyncPulseAnimation(snap.status == CloudSyncStatus.SYNCING)
+            }
+        }
+    }
+
+    private fun updateSyncPulseAnimation(isSyncing: Boolean) {
+        val bubble = bubbleView
+        if (!isSyncing || bubble == null) {
+            syncPulseAnimator?.cancel()
+            syncPulseAnimator = null
+            bubble?.scaleX = 1f
+            bubble?.scaleY = 1f
+            bubble?.alpha = 1f
+            return
+        }
+        if (syncPulseAnimator?.isRunning == true) return
+        syncPulseAnimator = ObjectAnimator.ofPropertyValuesHolder(
+            bubble,
+            PropertyValuesHolder.ofFloat(View.SCALE_X, 1.0f, 1.09f),
+            PropertyValuesHolder.ofFloat(View.SCALE_Y, 1.0f, 1.09f),
+            PropertyValuesHolder.ofFloat(View.ALPHA, 1.0f, 0.82f)
+        ).apply {
+            duration = 650L
+            repeatMode = ValueAnimator.REVERSE
+            repeatCount = ValueAnimator.INFINITE
+            start()
         }
     }
 
@@ -379,10 +430,22 @@ class SwiftFloatingOverlayService : Service() {
             val command = SwiftMicrophoneManager.extractCommandAfterWakeWord(rawUtterance)
             val lowerCommand = command.lowercase(Locale.ROOT)
 
-            // CRITICAL RULE 1: SAYING "SWIFT" ALONE -> LISTEN IMMEDIATELY (do NOT disconnect mic for TTS)
+            // CRITICAL RULE 1: SAYING "SWIFT" ALONE -> Speak localized wake greeting cleanly, then open mic
             if (command.isBlank()) {
-                Log.i(TAG, "Pure assistant name detected. Transitioning directly to user listening.")
-                startVoiceRecognition(openBarOnResult = false)
+                val langCode = com.example.util.SwiftVoicePrefsStore.getCurrent(this@SwiftFloatingOverlayService).languageCode
+                val greeting = com.example.data.model.SwiftLanguageCatalog.wakeGreetingFor(langCode)
+                Log.i(TAG, "Pure assistant name detected. Speaking greeting '$greeting' then listening.")
+                micManager.onAssistantSpeaking()
+                updateBubbleStateAppearance(AssistantOverlayState.SPEAKING)
+                hudStatusText?.text = greeting
+                val ve = voiceEngine
+                if (ve != null) {
+                    ve.speakWakeGreeting {
+                        startVoiceRecognition(openBarOnResult = false)
+                    }
+                } else {
+                    startVoiceRecognition(openBarOnResult = false)
+                }
                 return@launch
             }
 
@@ -431,6 +494,19 @@ class SwiftFloatingOverlayService : Service() {
         }
 
         bubbleView = FrameLayout(this).apply {
+            clipToOutline = true
+            bubbleIconImageView = ImageView(context).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                visibility = View.GONE
+            }
+            val imgLp = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            ).apply {
+                gravity = Gravity.CENTER
+            }
+            addView(bubbleIconImageView, imgLp)
+
             bubbleLogoTextView = TextView(context).apply {
                 text = currentSettings.customIconName.ifBlank { "SW" }
                 setTextColor(Color.WHITE)
@@ -694,7 +770,7 @@ class SwiftFloatingOverlayService : Service() {
                 "🎙️ Voice Command" to { startVoiceRecognition() },
                 "📱 Open App" to { handleQuickAction("Say any application name to launch...") { startVoiceRecognition() } },
                 "📷 Camera" to { handleQuickAction("Launching camera...") { AppIntegrationManager.launchCamera(context) } },
-                "📁 Files" to { handleQuickAction("Opening file access...") { AppIntegrationManager.openAllFilesAccessSettings(context) } },
+                "📁 Files" to { handleQuickAction("Opening files viewer...") { AppIntegrationManager.openFilesViewer(context) } },
                 "🏠 Home" to { AppIntegrationManager.performHome(context) },
                 "⚡ Open SWIFT App" to {
                     val appIntent = Intent(context, MainActivity::class.java).apply {
@@ -850,14 +926,62 @@ class SwiftFloatingOverlayService : Service() {
             bubble.background = bg
             bubbleBgDrawable = bg
             bubble.elevation = dpToPx((settings.panelShadowElevationDp / 2).coerceAtLeast(4)).toFloat()
+            bubble.outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    when (settings.bubbleShape.uppercase()) {
+                        "CIRCLE" -> outline.setOval(0, 0, view.width, view.height)
+                        "ROUNDED_SQUARE", "SQUIRCLE" -> outline.setRoundRect(
+                            0,
+                            0,
+                            view.width,
+                            view.height,
+                            dpToPx(settings.bubbleCornerRadiusDp).toFloat()
+                        )
+                        else -> outline.setRect(0, 0, view.width, view.height)
+                    }
+                }
+            }
+            bubble.clipToOutline = true
 
-            bubbleLogoTextView?.apply {
-                text = settings.customIconName.ifBlank { "SW" }
-                setTextColor(try { Color.parseColor(settings.textColor) } catch (e: Exception) { Color.WHITE })
-                textSize = (15f * settings.fontScale).coerceIn(10f, 26f)
-                alpha = settings.imageOpacity
-                scaleX = settings.imageScale
-                scaleY = settings.imageScale
+            val mode = settings.iconMode.uppercase()
+            val customBitmap = if (mode == "CUSTOM_IMAGE" || settings.useCustomImage) {
+                SwiftFloatingPreferences.loadCustomFloatingIconBitmap(this, settings.customImageUri)
+            } else null
+
+            if (customBitmap != null) {
+                bubbleIconImageView?.apply {
+                    visibility = View.VISIBLE
+                    setPadding(0, 0, 0, 0)
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    setImageBitmap(customBitmap)
+                    alpha = settings.imageOpacity
+                    scaleX = settings.imageScale
+                    scaleY = settings.imageScale
+                }
+                bubbleLogoTextView?.visibility = View.GONE
+            } else if (mode == "LOGO") {
+                val pad = dpToPx(8)
+                bubbleIconImageView?.apply {
+                    visibility = View.VISIBLE
+                    setPadding(pad, pad, pad, pad)
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    setImageResource(R.drawable.swift_logo)
+                    alpha = settings.imageOpacity
+                    scaleX = settings.imageScale
+                    scaleY = settings.imageScale
+                }
+                bubbleLogoTextView?.visibility = View.GONE
+            } else {
+                bubbleIconImageView?.visibility = View.GONE
+                bubbleLogoTextView?.apply {
+                    visibility = View.VISIBLE
+                    text = settings.customIconName.ifBlank { "SW" }
+                    setTextColor(try { Color.parseColor(settings.textColor) } catch (e: Exception) { Color.WHITE })
+                    textSize = (15f * settings.fontScale).coerceIn(10f, 26f)
+                    alpha = settings.imageOpacity
+                    scaleX = settings.imageScale
+                    scaleY = settings.imageScale
+                }
             }
 
             bubbleParams.width = dpToPx(settings.imageSizeDp)
@@ -969,7 +1093,11 @@ class SwiftFloatingOverlayService : Service() {
             }
 
             val bubble = TextView(this).apply {
-                text = msg.text
+                text = if (msg.images.isNotEmpty()) {
+                    "${msg.text}\n🖼 ${msg.images.size} image(s) — open SWIFT to view & save"
+                } else {
+                    msg.text
+                }
                 textSize = 12.5f
                 setTextColor(if (isUser) Color.WHITE else Color.parseColor("#E2E8F0"))
                 val bubbleBg = GradientDrawable().apply {
@@ -1026,6 +1154,22 @@ class SwiftFloatingOverlayService : Service() {
     }
 
     private fun startVoiceRecognition(openBarOnResult: Boolean = false) {
+        val hasAudio = androidx.core.content.ContextCompat.checkSelfPermission(
+            this,
+            android.Manifest.permission.RECORD_AUDIO
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (!hasAudio) {
+            hudStatusText?.text = "Microphone permission required — open SWIFT Settings -> Permissions."
+            android.widget.Toast.makeText(
+                this,
+                "SWIFT needs Microphone permission to listen.",
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+            voiceEngine?.setIdle()
+            updateBubbleStateAppearance(AssistantOverlayState.IDLE)
+            return
+        }
+
         updateBubbleStateAppearance(AssistantOverlayState.LISTENING)
         hudStatusText?.text = "🎙️ Listening... Speak your command now."
         voiceEngine?.setListening()
@@ -1056,6 +1200,13 @@ class SwiftFloatingOverlayService : Service() {
             },
             onError = { errorMsg ->
                 hudStatusText?.text = "Listening paused: $errorMsg. Say \"Swift\" or tap mic to speak."
+                if (!isHudVisible) {
+                    android.widget.Toast.makeText(
+                        this,
+                        "SWIFT Mic: $errorMsg",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
                 voiceEngine?.setIdle()
                 updateBubbleStateAppearance(AssistantOverlayState.IDLE)
                 micManager.resumeWakeWordListening()
@@ -1105,8 +1256,20 @@ class SwiftFloatingOverlayService : Service() {
 
         if (intent is UserIntent.WakeAcknowledge) {
             hudRetryButton?.visibility = View.GONE
+            val langCode = com.example.util.SwiftVoicePrefsStore.getCurrent(this).languageCode
+            val greeting = com.example.data.model.SwiftLanguageCatalog.wakeGreetingFor(langCode)
             if (fromVoice) {
-                startVoiceRecognition(openBarOnResult = false)
+                micManager.onAssistantSpeaking()
+                updateBubbleStateAppearance(AssistantOverlayState.SPEAKING)
+                hudStatusText?.text = greeting
+                val ve = voiceEngine
+                if (ve != null) {
+                    ve.speakWakeGreeting {
+                        startVoiceRecognition(openBarOnResult = false)
+                    }
+                } else {
+                    startVoiceRecognition(openBarOnResult = false)
+                }
             } else {
                 val targetThreadId = chatStore.getActiveThread().id
                 chatStore.appendMessage(targetThreadId, ChatMessage(sender = "user", text = clean))
@@ -1114,19 +1277,27 @@ class SwiftFloatingOverlayService : Service() {
                     targetThreadId,
                     ChatMessage(
                         sender = "swift",
-                        text = "I'm here! Ask me anything or give a command.",
+                        text = greeting,
                         isLocalFallback = true,
                         sourceLabel = "Ready"
                     )
                 )
-                hudStatusText?.text = "Ready."
+                hudStatusText?.text = greeting
                 updateBubbleStateAppearance(AssistantOverlayState.IDLE)
+                if (com.example.util.SwiftVoicePrefsStore.isAutoSpeakEnabled(this)) {
+                    voiceEngine?.speakWakeGreeting()
+                }
             }
             return
         }
 
         val targetThreadId = chatStore.getActiveThread().id
         chatStore.appendMessage(targetThreadId, ChatMessage(sender = "user", text = clean))
+        if (fromVoice) {
+            serviceScope.launch(Dispatchers.IO) {
+                repository.recordVoiceQuery(clean, "overlay_voice")
+            }
+        }
 
         when (intent) {
             is UserIntent.WakeAcknowledge -> Unit
@@ -1143,11 +1314,7 @@ class SwiftFloatingOverlayService : Service() {
                     ChatMessage(sender = "swift", text = reply, isLocalFallback = true, sourceLabel = "Device Control")
                 )
                 hudStatusText?.text = reply
-                voiceEngine?.setIdle()
-                updateBubbleStateAppearance(AssistantOverlayState.IDLE)
-                if (fromVoice || _isWakeWordListening.value) {
-                    micManager.resumeWakeWordListening()
-                }
+                speakHudReplyAndResume(reply, fromVoice)
             }
             is UserIntent.ToggleFlashlight -> {
                 val msg = AppIntegrationManager.toggleFlashlight(this, intent.turnOn)
@@ -1156,11 +1323,7 @@ class SwiftFloatingOverlayService : Service() {
                     ChatMessage(sender = "swift", text = msg, isLocalFallback = true, sourceLabel = "Device Control")
                 )
                 hudStatusText?.text = msg
-                voiceEngine?.setIdle()
-                updateBubbleStateAppearance(AssistantOverlayState.IDLE)
-                if (fromVoice || _isWakeWordListening.value) {
-                    micManager.resumeWakeWordListening()
-                }
+                speakHudReplyAndResume(msg, fromVoice)
             }
             is UserIntent.StartRecording -> {
                 val msg = if (!isRecordingActive) {
@@ -1175,11 +1338,7 @@ class SwiftFloatingOverlayService : Service() {
                     ChatMessage(sender = "swift", text = "🎥 $msg", isLocalFallback = true, sourceLabel = "Device Control")
                 )
                 hudStatusText?.text = msg
-                voiceEngine?.setIdle()
-                updateBubbleStateAppearance(AssistantOverlayState.IDLE)
-                if (fromVoice || _isWakeWordListening.value) {
-                    micManager.resumeWakeWordListening()
-                }
+                speakHudReplyAndResume(msg, fromVoice)
             }
             is UserIntent.StopRecording -> {
                 val msg = if (isRecordingActive) {
@@ -1194,25 +1353,56 @@ class SwiftFloatingOverlayService : Service() {
                     ChatMessage(sender = "swift", text = "✅ $msg", isLocalFallback = true, sourceLabel = "Device Control")
                 )
                 hudStatusText?.text = msg
-                voiceEngine?.setIdle()
-                updateBubbleStateAppearance(AssistantOverlayState.IDLE)
-                if (fromVoice || _isWakeWordListening.value) {
-                    micManager.resumeWakeWordListening()
+                speakHudReplyAndResume(msg, fromVoice)
+            }
+            is UserIntent.TakeScreenshot -> {
+                val a11y = SwiftAccessibilityService.activeService()
+                if (a11y != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    a11y.captureScreenshotBitmap { bmp ->
+                        val msg = if (bmp != null) {
+                            val art = SwiftScreenCaptureService.persistCapturedBitmap(this, bmp, intent.analyzeAfter)
+                            "📸 Screenshot saved (${art.width}×${art.height})."
+                        } else {
+                            "Accessibility screenshot capture failed. Open SWIFT Assistant to grant MediaProjection consent."
+                        }
+                        chatStore.appendMessage(targetThreadId, ChatMessage(sender = "swift", text = msg, isLocalFallback = true, sourceLabel = "Screenshot"))
+                        hudStatusText?.text = msg
+                        speakHudReplyAndResume(msg, fromVoice)
+                    }
+                } else {
+                    val msg = "Enable SWIFT Accessibility Control for 1-tap background screenshots, or open SWIFT Assistant to use MediaProjection consent."
+                    chatStore.appendMessage(targetThreadId, ChatMessage(sender = "swift", text = msg, isLocalFallback = true, sourceLabel = "Permission Required"))
+                    hudStatusText?.text = msg
+                    speakHudReplyAndResume(msg, fromVoice)
                 }
+            }
+            is UserIntent.CapturePhoto -> {
+                val opened = AppIntegrationManager.launchCamera(this)
+                val msg = if (opened) "Opening Camera app..." else "Unable to open Camera app."
+                chatStore.appendMessage(targetThreadId, ChatMessage(sender = "swift", text = msg, isLocalFallback = true, sourceLabel = "Camera"))
+                hudStatusText?.text = msg
+                speakHudReplyAndResume(msg, fromVoice)
+            }
+            is UserIntent.RecordAudio -> {
+                val (_, msg) = if (clean.contains("stop", ignoreCase = true)) {
+                    SwiftAudioRecorderManager.stopRecording(this)
+                } else {
+                    SwiftAudioRecorderManager.startRecording(this)
+                }
+                chatStore.appendMessage(targetThreadId, ChatMessage(sender = "swift", text = msg, isLocalFallback = true, sourceLabel = "Audio Recorder"))
+                hudStatusText?.text = msg
+                speakHudReplyAndResume(msg, fromVoice)
             }
             is UserIntent.OpenBar -> {
                 showHud()
                 hudRetryButton?.visibility = View.GONE
+                val msg = "Interaction Console is open."
                 chatStore.appendMessage(
                     targetThreadId,
-                    ChatMessage(sender = "swift", text = "Interaction Console is open.", isLocalFallback = true, sourceLabel = "Console")
+                    ChatMessage(sender = "swift", text = msg, isLocalFallback = true, sourceLabel = "Console")
                 )
                 hudStatusText?.text = "Interaction Console ready."
-                voiceEngine?.setIdle()
-                updateBubbleStateAppearance(AssistantOverlayState.IDLE)
-                if (fromVoice || _isWakeWordListening.value) {
-                    micManager.resumeWakeWordListening()
-                }
+                speakHudReplyAndResume(msg, fromVoice)
             }
             is UserIntent.SystemHome -> {
                 AppIntegrationManager.performHome(this)
@@ -1220,11 +1410,7 @@ class SwiftFloatingOverlayService : Service() {
                     targetThreadId,
                     ChatMessage(sender = "swift", text = "Returned to home screen.", isLocalFallback = true, sourceLabel = "Device Control")
                 )
-                voiceEngine?.setIdle()
-                updateBubbleStateAppearance(AssistantOverlayState.IDLE)
-                if (fromVoice || _isWakeWordListening.value) {
-                    micManager.resumeWakeWordListening()
-                }
+                speakHudReplyAndResume("Returned to home screen.", fromVoice)
             }
             is UserIntent.NoteAction -> {
                 val msg = "Opening Notes for: ${intent.content}"
@@ -1234,10 +1420,298 @@ class SwiftFloatingOverlayService : Service() {
                 )
                 hudStatusText?.text = msg
                 AppIntegrationManager.launchAppByName(this, "Notes")
-                voiceEngine?.setIdle()
-                updateBubbleStateAppearance(AssistantOverlayState.IDLE)
-                if (fromVoice || _isWakeWordListening.value) {
-                    micManager.resumeWakeWordListening()
+                speakHudReplyAndResume(msg, fromVoice)
+            }
+            is UserIntent.CreateImage -> {
+                if (!isHudVisible) showHud()
+                hudRetryButton?.visibility = View.GONE
+                setHudProcessingState(true)
+                updateBubbleStateAppearance(AssistantOverlayState.PROCESSING)
+                val placeholderId = java.util.UUID.randomUUID().toString()
+                chatStore.appendMessage(
+                    targetThreadId,
+                    ChatMessage(id = placeholderId, sender = "swift", text = "Creating image: \"${intent.prompt}\"...", sourceLabel = "Image Studio")
+                )
+                activeAiJob?.cancel()
+                activeAiJob = serviceScope.launch {
+                    try {
+                        val res = SwiftImageAssistant.createAiImage(this@SwiftFloatingOverlayService, intent.prompt)
+                        res.onSuccess { item ->
+                            val reply = "Image ready for \"${intent.prompt}\". Open SWIFT app to save or move it to your album."
+                            chatStore.updateMessage(targetThreadId, placeholderId, persistToDisk = true) { prev ->
+                                prev.copy(text = reply, sourceLabel = item.sourceName, images = listOf(item))
+                            }
+                            hudStatusText?.text = "Image created!"
+                            speakHudReplyAndResume("Image created for ${intent.prompt}.", fromVoice)
+                        }.onFailure { err ->
+                            val msg = err.message ?: "Image creation failed."
+                            chatStore.updateMessage(targetThreadId, placeholderId, persistToDisk = true) { prev ->
+                                prev.copy(text = msg, isError = true, sourceLabel = "Image Error")
+                            }
+                            hudStatusText?.text = msg
+                            speakHudReplyAndResume(msg, fromVoice)
+                        }
+                    } finally {
+                        setHudProcessingState(false)
+                    }
+                }
+            }
+            is UserIntent.SearchWebImages -> {
+                if (!isHudVisible) showHud()
+                hudRetryButton?.visibility = View.GONE
+                setHudProcessingState(true)
+                updateBubbleStateAppearance(AssistantOverlayState.PROCESSING)
+                val placeholderId = java.util.UUID.randomUUID().toString()
+                chatStore.appendMessage(
+                    targetThreadId,
+                    ChatMessage(id = placeholderId, sender = "swift", text = "Searching images for \"${intent.query}\"...", sourceLabel = "Image Search")
+                )
+                activeAiJob?.cancel()
+                activeAiJob = serviceScope.launch {
+                    try {
+                        val res = SwiftImageAssistant.searchWebImages(this@SwiftFloatingOverlayService, intent.query)
+                        res.onSuccess { list ->
+                            val reply = if (list.isEmpty()) "No images found for \"${intent.query}\"."
+                            else "Found ${list.size} image(s) for \"${intent.query}\". Open SWIFT app to view and save."
+                            chatStore.updateMessage(targetThreadId, placeholderId, persistToDisk = true) { prev ->
+                                prev.copy(text = reply, sourceLabel = "Web Images", images = list)
+                            }
+                            hudStatusText?.text = reply
+                            speakHudReplyAndResume(reply, fromVoice)
+                        }.onFailure { err ->
+                            val msg = err.message ?: "Image search failed."
+                            chatStore.updateMessage(targetThreadId, placeholderId, persistToDisk = true) { prev ->
+                                prev.copy(text = msg, isError = true, sourceLabel = "Search Error")
+                            }
+                            speakHudReplyAndResume(msg, fromVoice)
+                        }
+                    } finally {
+                        setHudProcessingState(false)
+                    }
+                }
+            }
+            is UserIntent.FindDeviceImages -> {
+                serviceScope.launch {
+                    val found = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                        SwiftImageAssistant.findDeviceImages(this@SwiftFloatingOverlayService, intent.query)
+                    }
+                    val reply = if (found.isEmpty()) "No matching photos found on device."
+                    else "Found ${found.size} photo(s) on your phone."
+                    chatStore.appendMessage(
+                        targetThreadId,
+                        ChatMessage(sender = "swift", text = reply, isLocalFallback = true, sourceLabel = "Device Gallery", images = found)
+                    )
+                    hudStatusText?.text = reply
+                    speakHudReplyAndResume(reply, fromVoice)
+                }
+            }
+            is UserIntent.SaveImageToAlbum -> {
+                val candidate = chatStore.getActiveThread().messages.asReversed().firstNotNullOfOrNull { it.images.firstOrNull() }
+                if (candidate == null) {
+                    val msg = "No image in current chat yet. Say \"Create image of...\" first."
+                    chatStore.appendMessage(targetThreadId, ChatMessage(sender = "swift", text = msg, isLocalFallback = true, sourceLabel = "Gallery"))
+                    speakHudReplyAndResume(msg, fromVoice)
+                } else {
+                    serviceScope.launch {
+                        val res = SwiftImageAssistant.saveImageToAlbum(this@SwiftFloatingOverlayService, candidate, intent.albumName)
+                        val msg = res.getOrElse { it.message ?: "Could not save image." }
+                        chatStore.appendMessage(targetThreadId, ChatMessage(sender = "swift", text = msg, isLocalFallback = true, sourceLabel = "Album Saved"))
+                        hudStatusText?.text = msg
+                        speakHudReplyAndResume(msg, fromVoice)
+                    }
+                }
+            }
+            is UserIntent.EditImage -> {
+                val candidate = chatStore.getActiveThread().messages.asReversed().firstNotNullOfOrNull { it.images.firstOrNull() }
+                if (candidate == null) {
+                    val msg = "Attach or generate/search an image first, then ask me to edit it."
+                    chatStore.appendMessage(targetThreadId, ChatMessage(sender = "swift", text = msg, sourceLabel = "Image Editor"))
+                    hudStatusText?.text = msg
+                    speakHudReplyAndResume(msg, fromVoice)
+                } else {
+                    serviceScope.launch {
+                        val filter = when {
+                            intent.instruction.contains("mono", true) || intent.instruction.contains("black", true) -> SwiftImageFilter.NOIR_MONO
+                            intent.instruction.contains("cool", true) || intent.instruction.contains("cyan", true) -> SwiftImageFilter.COOL_CYAN
+                            intent.instruction.contains("warm", true) -> SwiftImageFilter.WARM_AMBER
+                            else -> SwiftImageFilter.CRISP_CONTRAST
+                        }
+                        val crop = if (intent.instruction.contains("square", true) || intent.instruction.contains("1:1", true)) SwiftCropRatio.SQUARE else SwiftCropRatio.FREE
+                        val res = SwiftImageEditorEngine.applyEdit(this@SwiftFloatingOverlayService, candidate, filter, crop)
+                        res.onSuccess { edited ->
+                            val reply = "Created edited copy (${filter.label}, ${crop.label}). Original kept safe."
+                            chatStore.appendMessage(targetThreadId, ChatMessage(sender = "swift", text = reply, sourceLabel = "Image Editor", images = listOf(edited)))
+                            hudStatusText?.text = reply
+                            speakHudReplyAndResume(reply, fromVoice)
+                        }.onFailure { err ->
+                            val msg = err.message ?: "Image edit failed."
+                            chatStore.appendMessage(targetThreadId, ChatMessage(sender = "swift", text = msg, isError = true, sourceLabel = "Image Editor"))
+                            hudStatusText?.text = msg
+                            speakHudReplyAndResume(msg, fromVoice)
+                        }
+                    }
+                }
+            }
+            is UserIntent.WebResearch -> {
+                showHud()
+                hudStatusText?.text = "🌐 Researching ${intent.query}..."
+                serviceScope.launch {
+                    val res = SwiftResearchEngine.research(this@SwiftFloatingOverlayService, intent.query)
+                    res.onSuccess { report ->
+                        chatStore.appendMessage(
+                            targetThreadId,
+                            ChatMessage(
+                                sender = "swift",
+                                text = report.summaryMarkdown,
+                                sourceLabel = "Web Research · ${report.sources.size} source(s)",
+                                images = report.relatedImages,
+                                sourcesJson = SwiftResearchEngine.serializeSourcesToJson(report.sources)
+                            )
+                        )
+                        hudStatusText?.text = "Research ready (${report.sources.size} sources)."
+                        speakHudReplyAndResume("Research ready for ${intent.query}.", fromVoice)
+                    }.onFailure { err ->
+                        val msg = err.message ?: "Research failed."
+                        chatStore.appendMessage(targetThreadId, ChatMessage(sender = "swift", text = msg, isError = true, sourceLabel = "Research Error"))
+                        hudStatusText?.text = msg
+                        speakHudReplyAndResume(msg, fromVoice)
+                    }
+                }
+            }
+            is UserIntent.CodingProject -> {
+                val lang = com.example.data.model.SwiftCodeLanguage.fromId(intent.languageHint ?: "python")
+                val project = SwiftCodingStudioEngine.scaffoldProject(
+                    title = com.example.data.chat.SwiftChatHistoryStore.smartTitleFromPrompt(intent.prompt),
+                    language = lang,
+                    description = intent.prompt,
+                    linkedThreadId = targetThreadId
+                )
+                val summary = "Scaffolded ${project.title} (${lang.displayName}, ${project.files.size} files). Open Coding Studio in SWIFT to edit, run sandbox, or export ZIP."
+                chatStore.appendMessage(
+                    targetThreadId,
+                    ChatMessage(sender = "swift", text = summary, sourceLabel = "Coding Studio", codeProjectId = project.id)
+                )
+                hudStatusText?.text = "Scaffolded ${lang.displayName} project"
+                speakHudReplyAndResume(summary, fromVoice)
+            }
+            is UserIntent.MultiStepAutomation -> {
+                val plan = SwiftAutomationEngine.parsePlan(intent.rawCommand)
+                val summary = "Planned ${plan.steps.size} step(s): " + plan.steps.joinToString(" -> ") { it.title } +
+                    ". Review and execute in SWIFT Assistant."
+                chatStore.appendMessage(
+                    targetThreadId,
+                    ChatMessage(
+                        sender = "swift",
+                        text = summary,
+                        isTaskPlan = true,
+                        taskSteps = plan.steps.map { "${it.title}: ${it.statusMessage}" },
+                        sourceLabel = "Automation Planner"
+                    )
+                )
+                hudStatusText?.text = "Planned ${plan.steps.size} workflow steps"
+                speakHudReplyAndResume(summary, fromVoice)
+            }
+            is UserIntent.UniversalAction -> {
+                if (fromVoice && !isHudVisible) {
+                    showHud()
+                }
+                hudRetryButton?.visibility = View.GONE
+                hudStatusText?.text = "⚡ Planning action..."
+                setHudProcessingState(true)
+                updateBubbleStateAppearance(AssistantOverlayState.PROCESSING)
+
+                activeAiJob?.cancel()
+                activeAiJob = serviceScope.launch {
+                    try {
+                        val ctx = this@SwiftFloatingOverlayService
+                        SwiftActionHistoryStore.updateConversationText(userText = clean)
+                        val installedApps = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            AppIntegrationManager.getAllInstalledLaunchableApps(ctx)
+                        }
+                        val connectMgr = SwiftConnectManager.getInstance(ctx)
+                        val libMgr = SwiftLibraryManager.getInstance(ctx)
+                        val plan = com.example.data.ai.SwiftUniversalPlanner.planActions(
+                            rawPrompt = clean,
+                            context = SwiftActionHistoryStore.snapshot(),
+                            installedApps = installedApps,
+                            pairedDevices = connectMgr.devices.value,
+                            libraryItems = libMgr.items.value,
+                            libraryFolders = libMgr.folders.value
+                        )
+                        if (!plan.isExecutableAction) {
+                            val res = aiService.sendMessageDetailed(clean)
+                            val reply = when (res) {
+                                is AiResponseResult.Success -> res.text
+                                is AiResponseResult.Error -> res.userMessage
+                            }
+                            chatStore.appendMessage(
+                                targetThreadId,
+                                ChatMessage(sender = "swift", text = reply, sourceLabel = "SWIFT HUD")
+                            )
+                            hudStatusText?.text = "Ready"
+                            speakHudReplyAndResume(reply, fromVoice)
+                            return@launch
+                        }
+                        if (plan.blockedReason != null || plan.requiresUserConfirmation || plan.clarificationQuestion != null) {
+                            val promptMsg = plan.blockedReason ?: plan.clarificationQuestion ?: plan.confirmationMessage
+                                ?: "Please confirm or clarify this action inside SWIFT."
+                            chatStore.appendMessage(
+                                targetThreadId,
+                                ChatMessage(sender = "swift", text = promptMsg, isLocalFallback = true, sourceLabel = "Confirmation / Clarify")
+                            )
+                            hudStatusText?.text = promptMsg.take(64)
+                            speakHudReplyAndResume(promptMsg, fromVoice)
+                            return@launch
+                        }
+                        val report = SwiftActionExecutor.executePlan(
+                            context = ctx,
+                            plan = plan,
+                            callbacks = object : SwiftActionCallbacks {
+                                override suspend fun createNote(title: String, content: String): String {
+                                    com.example.data.memory.SwiftMemoryManager.getInstance(ctx).remember(title, content, "HUD")
+                                    return "Saved note: \"$content\""
+                                }
+                                override suspend fun createCodeProject(prompt: String, languageHint: String?): Pair<String, String> {
+                                    val lang = com.example.data.model.SwiftCodeLanguage.fromId(languageHint ?: "python")
+                                    val project = SwiftCodingStudioEngine.scaffoldProject(
+                                        title = com.example.data.chat.SwiftChatHistoryStore.smartTitleFromPrompt(prompt),
+                                        language = lang,
+                                        description = prompt,
+                                        linkedThreadId = targetThreadId
+                                    )
+                                    return project.id to "Created ${project.title} (${lang.displayName}, ${project.files.size} files)."
+                                }
+                                override suspend fun fixCodeWithAi(codeContext: String, instruction: String): String {
+                                    return when (val r = aiService.sendMessageDetailed("Inspect and fix code:\n$codeContext\nInstruction: $instruction")) {
+                                        is AiResponseResult.Success -> r.text
+                                        is AiResponseResult.Error -> r.userMessage
+                                    }
+                                }
+                                override suspend fun runAiTask(prompt: String): String {
+                                    return when (val r = aiService.sendMessageDetailed(prompt)) {
+                                        is AiResponseResult.Success -> r.text
+                                        is AiResponseResult.Error -> r.userMessage
+                                    }
+                                }
+                            }
+                        )
+                        SwiftActionHistoryStore.updateConversationText(assistantText = report.summaryText)
+                        chatStore.appendMessage(
+                            targetThreadId,
+                            ChatMessage(
+                                sender = "swift",
+                                text = report.summaryText,
+                                isLocalFallback = true,
+                                sourceLabel = "Universal Engine · ${report.overallStatus.label}",
+                                images = report.collectedImages,
+                                codeProjectId = report.openedProjectId
+                            )
+                        )
+                        hudStatusText?.text = report.summaryText.lineSequence().firstOrNull()?.take(60) ?: "Done"
+                        speakHudReplyAndResume(report.summaryText.take(240), fromVoice)
+                    } finally {
+                        setHudProcessingState(false)
+                    }
                 }
             }
             is UserIntent.Conversation -> {
@@ -1245,7 +1719,7 @@ class SwiftFloatingOverlayService : Service() {
                     showHud()
                 }
                 hudRetryButton?.visibility = View.GONE
-                hudStatusText?.text = "⚡ Streaming response from Gemini AI..."
+                hudStatusText?.text = "⚡ Streaming response from AI..."
                 setHudProcessingState(true)
                 updateBubbleStateAppearance(AssistantOverlayState.PROCESSING)
 
@@ -1262,6 +1736,7 @@ class SwiftFloatingOverlayService : Service() {
 
                 activeAiJob?.cancel()
                 activeAiJob = serviceScope.launch {
+                    var spokenStarted = false
                     try {
                         val result = aiService.sendMessageDetailed(intent.query) { partial ->
                             serviceScope.launch(Dispatchers.Main) {
@@ -1276,12 +1751,13 @@ class SwiftFloatingOverlayService : Service() {
                                 lastFailedHudPrompt = null
                                 hudRetryButton?.visibility = View.GONE
                                 chatStore.updateMessage(targetThreadId, placeholderId, persistToDisk = true) { prev ->
+                                    val isCloud = result.source.isCloud
                                     prev.copy(
                                         text = result.text,
                                         isError = false,
-                                        isLocalFallback = result.source != ResponseSource.GEMINI_CLOUD,
-                                        sourceLabel = if (result.source == ResponseSource.GEMINI_CLOUD) {
-                                            "Gemini AI · ${result.modelUsed}"
+                                        isLocalFallback = !isCloud,
+                                        sourceLabel = if (isCloud) {
+                                            "${result.source.badge} · ${result.modelUsed}"
                                         } else {
                                             result.source.badge
                                         },
@@ -1289,8 +1765,14 @@ class SwiftFloatingOverlayService : Service() {
                                     )
                                 }
                                 hudStatusText?.text = "Saved to chat history."
-                                voiceEngine?.setIdle()
-                                updateBubbleStateAppearance(AssistantOverlayState.IDLE)
+                                val shouldSpeak = fromVoice || com.example.util.SwiftVoicePrefsStore.isAutoSpeakEnabled(this@SwiftFloatingOverlayService)
+                                if (shouldSpeak) {
+                                    spokenStarted = true
+                                    speakHudReplyAndResume(result.text, fromVoice)
+                                } else {
+                                    voiceEngine?.setIdle()
+                                    updateBubbleStateAppearance(AssistantOverlayState.IDLE)
+                                }
                             }
                             is AiResponseResult.Error -> {
                                 lastFailedHudPrompt = intent.query
@@ -1329,7 +1811,7 @@ class SwiftFloatingOverlayService : Service() {
                         updateBubbleStateAppearance(AssistantOverlayState.ERROR)
                     } finally {
                         setHudProcessingState(false)
-                        if (fromVoice || _isWakeWordListening.value) {
+                        if (!spokenStarted && (fromVoice || _isWakeWordListening.value)) {
                             micManager.resumeWakeWordListening()
                         }
                     }
@@ -1338,8 +1820,32 @@ class SwiftFloatingOverlayService : Service() {
         }
     }
 
+    private fun speakHudReplyAndResume(rawText: String, fromVoice: Boolean) {
+        val speakable = SwiftVoiceEngine.toSpeakableText(rawText)
+        val shouldSpeak = (fromVoice || com.example.util.SwiftVoicePrefsStore.isAutoSpeakEnabled(this)) && speakable.isNotBlank()
+        val ve = voiceEngine
+        if (shouldSpeak && ve != null) {
+            micManager.onAssistantSpeaking()
+            updateBubbleStateAppearance(AssistantOverlayState.SPEAKING)
+            ve.speak(speakable) {
+                updateBubbleStateAppearance(AssistantOverlayState.IDLE)
+                if (fromVoice || _isWakeWordListening.value) {
+                    micManager.resumeWakeWordListening()
+                }
+            }
+        } else {
+            ve?.setIdle()
+            updateBubbleStateAppearance(AssistantOverlayState.IDLE)
+            if (fromVoice || _isWakeWordListening.value) {
+                micManager.resumeWakeWordListening()
+            }
+        }
+    }
+
     override fun onDestroy() {
         super.onDestroy()
+        syncPulseAnimator?.cancel()
+        syncPulseAnimator = null
         activeAiJob?.cancel()
         _isRunning.value = false
         _isWakeWordListening.value = false

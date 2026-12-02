@@ -77,9 +77,12 @@ fun StorageMemoryScreen(
     val context = LocalContext.current
     val memoryManager = viewModel.memoryManager
     val memories by memoryManager.memories.collectAsState()
+    val canUndoMemory by viewModel.canUndoMemory.collectAsState()
     val syncState by viewModel.syncState.collectAsState()
 
     var showAddDialog by remember { mutableStateOf(false) }
+    var showExportDialog by remember { mutableStateOf(false) }
+    var exportedJsonText by remember { mutableStateOf("") }
     var newKey by remember { mutableStateOf("") }
     var newValue by remember { mutableStateOf("") }
     var newCategory by remember { mutableStateOf("PREFERENCE") }
@@ -182,19 +185,49 @@ fun StorageMemoryScreen(
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 1.sp
                 )
-                if (memories.isNotEmpty()) {
-                    Text(
-                        text = "Clear All",
-                        color = Color(0xFFEF4444),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier
-                            .clickable {
-                                viewModel.clearAllMemories()
-                            }
-                            .padding(horizontal = 8.dp, vertical = 12.dp)
-                            .testTag("clear_all_memories_button")
-                    )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (canUndoMemory) {
+                        Text(
+                            text = "Undo",
+                            color = Color(0xFF38BDF8),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clickable { viewModel.undoLastMemoryChange() }
+                                .padding(horizontal = 8.dp, vertical = 12.dp)
+                                .testTag("undo_memory_button")
+                        )
+                    }
+                    if (memories.isNotEmpty()) {
+                        Text(
+                            text = "Export JSON",
+                            color = Color(0xFF4ADE80),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clickable {
+                                    exportedJsonText = viewModel.exportMemoriesJson()
+                                    showExportDialog = true
+                                }
+                                .padding(horizontal = 8.dp, vertical = 12.dp)
+                                .testTag("export_memories_button")
+                        )
+                        Text(
+                            text = "Clear All",
+                            color = Color(0xFFEF4444),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clickable {
+                                    viewModel.clearAllMemories()
+                                }
+                                .padding(horizontal = 8.dp, vertical = 12.dp)
+                                .testTag("clear_all_memories_button")
+                        )
+                    }
                 }
             }
 
@@ -490,6 +523,48 @@ fun StorageMemoryScreen(
                 dismissButton = {
                     androidx.compose.material3.TextButton(onClick = { showAddDialog = false }) {
                         Text("Cancel", color = Color.White)
+                    }
+                }
+            )
+        }
+
+        if (showExportDialog) {
+            AlertDialog(
+                onDismissRequest = { showExportDialog = false },
+                containerColor = SwiftDarkSurface,
+                title = { Text("Exported Memory JSON", fontWeight = FontWeight.Bold, color = Color.White) },
+                text = {
+                    OutlinedTextField(
+                        value = exportedJsonText,
+                        onValueChange = {},
+                        readOnly = true,
+                        maxLines = 12,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = Color(0xFF38BDF8),
+                            unfocusedBorderColor = SwiftDarkBorder,
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                            clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("SWIFT Memories", exportedJsonText))
+                            viewModel.showNotification("Copied memory JSON to clipboard")
+                            showExportDialog = false
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF38BDF8)),
+                        modifier = Modifier.testTag("copy_exported_memories_button")
+                    ) {
+                        Text("Copy JSON", fontWeight = FontWeight.Bold, color = Color.Black)
+                    }
+                },
+                dismissButton = {
+                    androidx.compose.material3.TextButton(onClick = { showExportDialog = false }) {
+                        Text("Close", color = Color.White)
                     }
                 }
             )

@@ -61,10 +61,11 @@ fun LogsScreen(
     onBack: () -> Unit
 ) {
     val logs by viewModel.logs.collectAsState()
+    val sentinelAudit by viewModel.sentinelAuditLog.collectAsState()
     var selectedFilter by remember { mutableStateOf("All") }
     var showConfirmClear by remember { mutableStateOf(false) }
 
-    val filterOptions = listOf("All", "Voice", "Apps", "Errors")
+    val filterOptions = listOf("All", "Voice", "Apps", "Errors", "Security")
 
     val filteredLogs = remember(logs, selectedFilter) {
         if (selectedFilter == "All") logs
@@ -158,7 +159,73 @@ fun LogsScreen(
 
             Spacer(modifier = Modifier.height(4.dp))
 
-            if (filteredLogs.isEmpty()) {
+            if (selectedFilter == "Security") {
+                if (sentinelAudit.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .weight(1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            "No Sentinel security audits recorded yet",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.Gray
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        itemsIndexed(sentinelAudit, key = { _, item -> item.id }) { index, audit ->
+                            val isBlocked = audit.decision != com.example.core.foundation.SentinelDecision.ALLOW
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(MaterialTheme.colorScheme.surface)
+                                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
+                                    .padding(14.dp)
+                                    .staggeredEntry(index)
+                            ) {
+                                Column {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            "${audit.toolId} · ${audit.risk.label}",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            audit.decision.name,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (isBlocked) Color(0xFFF59E0B) else Color(0xFF10B981),
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        buildString {
+                                            append(audit.outcome.ifBlank { audit.target })
+                                            if (audit.redactedSecretCount > 0) {
+                                                append(" (${audit.redactedSecretCount} secret(s) redacted)")
+                                            }
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color.Gray,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (filteredLogs.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()

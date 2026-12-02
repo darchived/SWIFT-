@@ -3,6 +3,7 @@ package com.example.system
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -66,8 +67,9 @@ class SwiftMicrophoneManager private constructor(private val appContext: Context
         private const val TAG = "SwiftMicManager"
 
         val WAKE_WORDS = listOf(
-            "hey swifty", "hey swiftie", "hey swift",
+            "hey swifty", "hey swiftie", "hey swiftty", "hey swift",
             "hi swifty", "hi swift", "ok swift", "okay swift",
+            "swiftty", "swifttie", "swiftyy", "swiftey",
             "swifty", "swiftie", "swiftee", "swiftt", "swift",
             "swept", "swif"
         )
@@ -77,7 +79,7 @@ class SwiftMicrophoneManager private constructor(private val appContext: Context
         )
 
         private const val WAKE_TOKEN_GROUP =
-            "(?:hey\\s+swifty|hey\\s+swiftie|hey\\s+swift|hi\\s+swifty|hi\\s+swift|okay\\s+swift|ok\\s+swift|swifty|swiftie|swiftee|swiftt|swift|swept|swif)"
+            "(?:hey\\s+swiftty|hey\\s+swifty|hey\\s+swiftie|hey\\s+swift|hi\\s+swifty|hi\\s+swift|okay\\s+swift|ok\\s+swift|swiftty|swifttie|swiftyy|swiftey|swifty|swiftie|swiftee|swiftt|swift|swept|swif)"
 
         private val LEADING_WAKE_WORD_REGEX_LIST = WAKE_WORDS.map { phrase ->
             phrase to Regex("^${Regex.escape(phrase)}(?:\\b|[\\s,.:!?-])", RegexOption.IGNORE_CASE)
@@ -98,9 +100,38 @@ class SwiftMicrophoneManager private constructor(private val appContext: Context
             RegexOption.IGNORE_CASE
         )
 
+        private fun levenshteinDistance(a: String, b: String): Int {
+            if (a == b) return 0
+            if (a.isEmpty()) return b.length
+            if (b.isEmpty()) return a.length
+            val dp = IntArray(b.length + 1) { it }
+            for (i in 1..a.length) {
+                var prev = dp[0]
+                dp[0] = i
+                for (j in 1..b.length) {
+                    val temp = dp[j]
+                    val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                    dp[j] = minOf(dp[j] + 1, dp[j - 1] + 1, prev + cost)
+                    prev = temp
+                }
+            }
+            return dp[b.length]
+        }
+
+        internal fun isFuzzyWakeToken(token: String): Boolean {
+            val t = token.lowercase(Locale.ROOT).trim(' ', ',', '.', '!', '?')
+            if (t.length !in 4..10) return false
+            if (t in WAKE_WORDS) return true
+            if (!t.startsWith("sw")) return false
+            return levenshteinDistance(t, "swift") <= 1 ||
+                levenshteinDistance(t, "swifty") <= 1 ||
+                levenshteinDistance(t, "swiftie") <= 1
+        }
+
         /**
          * Matches supported wake words ONLY when spoken/typed standalone, as a leading prefix,
          * as an explicit comma/greeting vocative (e.g. "Yo Swift", "Open Roblox, Swift"),
+         * as a short typo/ASR variant (e.g. "swiftty"),
          * or as an explicit console bar open command.
          * Does NOT false-trigger on "Tell me about Taylor Swift" or "Is Swift fast?".
          */
@@ -122,6 +153,13 @@ class SwiftMicrophoneManager private constructor(private val appContext: Context
                 }
             }
 
+            val strippedGreeting = clean
+                .replace(Regex("^(?:hey|hi|ok|okay|yo|hello)[\\s,]+"), "")
+                .trim(' ', ',', '.', '!', '?')
+            if (strippedGreeting.isNotBlank() && !strippedGreeting.contains(' ') && isFuzzyWakeToken(strippedGreeting)) {
+                return strippedGreeting
+            }
+
             for (barCmd in BAR_WAKE_COMMANDS) {
                 if (clean.contains(barCmd)) {
                     return barCmd
@@ -139,8 +177,14 @@ class SwiftMicrophoneManager private constructor(private val appContext: Context
             var trimmed = rawText.trim()
             if (trimmed.isBlank()) return ""
 
-            // If the entire text is just a standalone wake word (with optional greeting/punctuation), return ""
-            if (Regex("^(?:hey|hi|ok|okay)?[\\s,]*${WAKE_TOKEN_GROUP}[\\s,!?.]*$", RegexOption.IGNORE_CASE).matches(trimmed)) {
+            // If the entire text is just a standalone wake word (with optional hey/hi/ok/okay/hello + punctuation), return ""
+            if (Regex("^(?:hey|hi|ok|okay|hello)?[\\s,]*${WAKE_TOKEN_GROUP}[\\s,!?.]*$", RegexOption.IGNORE_CASE).matches(trimmed)) {
+                return ""
+            }
+            val singleCandidate = trimmed.lowercase(Locale.ROOT)
+                .replace(Regex("^(?:hey|hi|ok|okay|hello)[\\s,]+"), "")
+                .trim(' ', ',', '.', '!', '?')
+            if (!singleCandidate.contains(' ') && isFuzzyWakeToken(singleCandidate)) {
                 return ""
             }
 
@@ -153,16 +197,41 @@ class SwiftMicrophoneManager private constructor(private val appContext: Context
         }
 
         // Strict backoff & handoff timing to prevent microphone flapping and binder busy errors
-        private const val TIMEOUT_RETRY_DELAY_MS = 500L
-        private const val ERROR_RETRY_DELAY_MS = 1200L
-        private const val MIN_WAKE_RECREATE_GAP_MS = 240L
-        private const val MIN_USER_HANDOFF_GAP_MS = 220L
+        private const val TIMEOUT_RETRY_DELAY_MS = 450L
+        private const val ERROR_RETRY_DELAY_MS = 1100L
+        private const val MIN_WAKE_RECREATE_GAP_MS = 280L
+        private const val MIN_USER_HANDOFF_GAP_MS = 420L
         private const val STANDALONE_WAKE_DEBOUNCE_MS = 1450L
         private const val COMMAND_WAKE_DEBOUNCE_MS = 1650L
-        private const val MAX_USER_HANDOFF_RETRIES = 2
-        private const val WATCHDOG_CHECK_INTERVAL_MS = 4000L
+        private const val MAX_USER_HANDOFF_RETRIES = 3
+        private const val WATCHDOG_CHECK_INTERVAL_MS = 3000L
         private const val AUDIO_STALL_THRESHOLD_MS = 12000L
         private const val POST_EOS_STALL_THRESHOLD_MS = 4500L
+        private const val READY_STALL_THRESHOLD_MS = 4200L
+
+        fun isSpeechRecognitionSupported(context: Context): Boolean {
+            if (SpeechRecognizer.isRecognitionAvailable(context)) return true
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                return try {
+                    SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+                } catch (_: Exception) {
+                    false
+                }
+            }
+            return false
+        }
+
+        private fun createBestSpeechRecognizer(context: Context): SpeechRecognizer {
+            return if (SpeechRecognizer.isRecognitionAvailable(context)) {
+                SpeechRecognizer.createSpeechRecognizer(context)
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+            ) {
+                SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+            } else {
+                SpeechRecognizer.createSpeechRecognizer(context)
+            }
+        }
 
         @Volatile
         private var instance: SwiftMicrophoneManager? = null
@@ -184,6 +253,15 @@ class SwiftMicrophoneManager private constructor(private val appContext: Context
     private var lastAudioActiveTime: Long = 0L
     private var endOfSpeechTime: Long = 0L
     private var lastRecognizerDestroyedAtMs: Long = 0L
+    private var isReadyForSpeech: Boolean = false
+    private var currentUserRetryAttempt: Int = 0
+    private var activeSpeechLanguageTag: String = "en-US"
+
+    private fun resolveRecognitionLanguageTag(): String {
+        val configured = com.example.util.SwiftVoicePrefsStore.getCurrent(appContext).languageCode
+        return com.example.data.model.SwiftLanguageCatalog.findByCode(configured).code
+            .ifBlank { Locale.getDefault().toLanguageTag() }
+    }
 
     // Partial wake-word debounce state
     private var pendingPartialUtterance: String? = null
@@ -240,6 +318,25 @@ class SwiftMicrophoneManager private constructor(private val appContext: Context
                         scheduleWakeWordListen(MIN_WAKE_RECREATE_GAP_MS)
                     }
                 }
+            } else if (currentState == MicrophoneState.LISTENING_TO_USER &&
+                !isReadyForSpeech &&
+                sessionStartTime > 0L &&
+                (now - sessionStartTime) > READY_STALL_THRESHOLD_MS
+            ) {
+                Log.w(TAG, "Watchdog: Recognizer never called onReadyForSpeech after ${now - sessionStartTime}ms.")
+                if (currentUserRetryAttempt < MAX_USER_HANDOFF_RETRIES) {
+                    restartCount++
+                    sessionStartTime = now
+                    scheduleUserSpeechListen(currentUserRetryAttempt + 1)
+                } else {
+                    cleanUpCurrentRecognizer()
+                    _state.value = MicrophoneState.ERROR
+                    errorCount++
+                    lastErrorStr = "Microphone service did not respond"
+                    lastErrorTimestamp = now
+                    updateDiagnostics()
+                    userSpeechErrorCallback?.invoke("Microphone service did not respond")
+                }
             } else if ((currentState == MicrophoneState.LISTENING_TO_USER ||
                     (currentState == MicrophoneState.PROCESSING_SPEECH && speechRecognizer != null)) &&
                 endOfSpeechTime > 0 && (now - endOfSpeechTime) > POST_EOS_STALL_THRESHOLD_MS
@@ -261,7 +358,10 @@ class SwiftMicrophoneManager private constructor(private val appContext: Context
             }
 
             val nextState = _state.value
-            if (nextState == MicrophoneState.WAKE_WORD_LISTENING || nextState == MicrophoneState.LISTENING_TO_USER) {
+            if (nextState == MicrophoneState.WAKE_WORD_LISTENING ||
+                nextState == MicrophoneState.LISTENING_TO_USER ||
+                nextState == MicrophoneState.STARTING_RECOGNITION
+            ) {
                 mainHandler.postDelayed(this, WATCHDOG_CHECK_INTERVAL_MS)
             }
         }
@@ -308,7 +408,7 @@ class SwiftMicrophoneManager private constructor(private val appContext: Context
             return
         }
 
-        if (!SpeechRecognizer.isRecognitionAvailable(appContext)) {
+        if (!isSpeechRecognitionSupported(appContext)) {
             Log.e(TAG, "Speech recognition unavailable on this Android system.")
             _state.value = MicrophoneState.ERROR
             lastErrorStr = "SpeechRecognizer service unavailable"
@@ -317,8 +417,13 @@ class SwiftMicrophoneManager private constructor(private val appContext: Context
             return
         }
 
-        // If already listening for wake word with the same owner, update callback without disrupting session
-        if (_state.value == MicrophoneState.WAKE_WORD_LISTENING && currentOwner == owner) {
+        val requestedLang = resolveRecognitionLanguageTag()
+        // If already listening for wake word with the same owner & language & active recognizer, update callback cleanly
+        if (_state.value == MicrophoneState.WAKE_WORD_LISTENING &&
+            currentOwner == owner &&
+            speechRecognizer != null &&
+            activeSpeechLanguageTag.equals(requestedLang, ignoreCase = true)
+        ) {
             this.wakeWordOwner = owner
             this.wakeWordCallback = onWakeWord
             return
@@ -328,6 +433,7 @@ class SwiftMicrophoneManager private constructor(private val appContext: Context
             mainHandler.removeCallbacksAndMessages(null)
             cleanUpCurrentRecognizer()
 
+            this.activeSpeechLanguageTag = requestedLang
             this.currentOwner = owner
             this.wakeWordOwner = owner
             this.wakeWordCallback = onWakeWord
@@ -365,7 +471,7 @@ class SwiftMicrophoneManager private constructor(private val appContext: Context
             return
         }
 
-        if (!SpeechRecognizer.isRecognitionAvailable(appContext)) {
+        if (!isSpeechRecognitionSupported(appContext)) {
             Log.e(TAG, "SpeechRecognizer unavailable.")
             _state.value = MicrophoneState.ERROR
             lastErrorStr = "SpeechRecognizer unavailable"
@@ -483,6 +589,7 @@ class SwiftMicrophoneManager private constructor(private val appContext: Context
         cancelPartialDebounce()
         pendingUserPartial = null
         endOfSpeechTime = 0L
+        isReadyForSpeech = false
         if (speechRecognizer != null) {
             lastRecognizerDestroyedAtMs = System.currentTimeMillis()
         }
@@ -520,16 +627,22 @@ class SwiftMicrophoneManager private constructor(private val appContext: Context
             }
 
             try {
+                isReadyForSpeech = false
                 _state.value = MicrophoneState.WAKE_WORD_LISTENING
                 updateDiagnostics()
 
-                speechRecognizer = SpeechRecognizer.createSpeechRecognizer(appContext).apply {
+                val langTag = resolveRecognitionLanguageTag()
+                activeSpeechLanguageTag = langTag
+
+                speechRecognizer = createBestSpeechRecognizer(appContext).apply {
                     setRecognitionListener(createWakeWordListener(sessionId))
                 }
 
                 val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toString())
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, langTag)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, langTag)
+                    putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, appContext.packageName)
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
                     putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2100L)
@@ -564,29 +677,41 @@ class SwiftMicrophoneManager private constructor(private val appContext: Context
      * Schedules user command recognition with clean binder-teardown spacing
      * and automatic retry on transient handoff busy errors.
      */
-    private fun scheduleUserSpeechListen(retryAttempt: Int = 0) {
+    private fun scheduleUserSpeechListen(retryAttempt: Int = 0, forceDefaultLocale: Boolean = false) {
         cleanUpCurrentRecognizer()
         val sessionId = sessionCounter.incrementAndGet()
         activeSessionId = sessionId
 
         val elapsedSinceDestroy = System.currentTimeMillis() - lastRecognizerDestroyedAtMs
-        val targetGap = if (retryAttempt == 0) MIN_USER_HANDOFF_GAP_MS else 280L
-        val delayMs = maxOf(targetGap - elapsedSinceDestroy, 120L)
+        val targetGap = if (retryAttempt == 0) MIN_USER_HANDOFF_GAP_MS else (280L * retryAttempt)
+        val delayMs = maxOf(targetGap - elapsedSinceDestroy, 140L)
+        currentUserRetryAttempt = retryAttempt
 
         mainHandler.postDelayed({
             if (activeSessionId != sessionId) return@postDelayed
 
             try {
+                isReadyForSpeech = false
+                sessionStartTime = System.currentTimeMillis()
                 _state.value = MicrophoneState.LISTENING_TO_USER
                 updateDiagnostics()
 
-                speechRecognizer = SpeechRecognizer.createSpeechRecognizer(appContext).apply {
+                val langTag = if (forceDefaultLocale) {
+                    Locale.getDefault().toLanguageTag()
+                } else {
+                    resolveRecognitionLanguageTag()
+                }
+                activeSpeechLanguageTag = langTag
+
+                speechRecognizer = createBestSpeechRecognizer(appContext).apply {
                     setRecognitionListener(createUserSpeechListener(sessionId, retryAttempt))
                 }
 
                 val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toString())
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, langTag)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, langTag)
+                    putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, appContext.packageName)
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
                     putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
@@ -629,6 +754,7 @@ class SwiftMicrophoneManager private constructor(private val appContext: Context
     private fun createWakeWordListener(sessionId: Long) = object : RecognitionListener {
         override fun onReadyForSpeech(params: Bundle?) {
             if (activeSessionId != sessionId) return
+            isReadyForSpeech = true
             lastAudioActiveTime = System.currentTimeMillis()
         }
 
@@ -753,6 +879,7 @@ class SwiftMicrophoneManager private constructor(private val appContext: Context
     private fun createUserSpeechListener(sessionId: Long, retryAttempt: Int) = object : RecognitionListener {
         override fun onReadyForSpeech(params: Bundle?) {
             if (activeSessionId != sessionId) return
+            isReadyForSpeech = true
             lastAudioActiveTime = System.currentTimeMillis()
         }
 
@@ -784,14 +911,29 @@ class SwiftMicrophoneManager private constructor(private val appContext: Context
         override fun onError(error: Int) {
             if (activeSessionId != sessionId) return
             val bufferedPartial = pendingUserPartial?.trim().orEmpty()
+            val languageFallbackNeeded = (error == 12 || error == 13) && retryAttempt == 0
             val transientBusyError = error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
                 error == SpeechRecognizer.ERROR_CLIENT ||
-                error == SpeechRecognizer.ERROR_AUDIO
+                error == SpeechRecognizer.ERROR_AUDIO ||
+                error == 11 || // ERROR_SERVER_DISCONNECTED
+                languageFallbackNeeded
 
             if (transientBusyError && bufferedPartial.isBlank() && retryAttempt < MAX_USER_HANDOFF_RETRIES) {
+                if (languageFallbackNeeded) {
+                    activeSpeechLanguageTag = Locale.getDefault().toLanguageTag()
+                }
                 Log.w(TAG, "Transient handoff error (${getErrorMessage(error)}); retrying user listen (${retryAttempt + 1})")
                 restartCount++
-                scheduleUserSpeechListen(retryAttempt + 1)
+                scheduleUserSpeechListen(retryAttempt + 1, forceDefaultLocale = languageFallbackNeeded)
+                return
+            }
+
+            if ((error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) &&
+                !isReadyForSpeech && bufferedPartial.isBlank() && retryAttempt == 0
+            ) {
+                Log.w(TAG, "Recognizer ended before ready; retrying user listen once cleanly")
+                restartCount++
+                scheduleUserSpeechListen(1)
                 return
             }
 

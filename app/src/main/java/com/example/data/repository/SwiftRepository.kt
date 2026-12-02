@@ -3,16 +3,20 @@ package com.example.data.repository
 import android.content.Context
 import com.example.R
 import com.example.data.model.ActivityLog
-import com.example.data.model.QuickActionItem
 import com.example.data.model.UserNote
 import com.example.data.model.UserProfile
+import com.example.data.model.VoiceQueryItem
 import com.example.util.OperationType
 import com.example.util.handleFirestoreError
 import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -22,29 +26,32 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 
-class SwiftRepository(private val db: FirebaseFirestore, private val context: Context? = null) {
+class SwiftRepository(
+    private val db: FirebaseFirestore,
+    private val auth: FirebaseAuth = Firebase.auth
+) {
 
     constructor(context: Context) : this(
-        FirebaseFirestore.getInstance(
+        db = FirebaseFirestore.getInstance(
             context.applicationContext.getString(R.string.firestore_database_id)
         ),
-        context.applicationContext
+        auth = Firebase.auth
     )
-
-    private val auth = Firebase.auth
-    private val authManager by lazy { context?.let { com.example.data.auth.SwiftAuthManager(it) } }
 
     fun requireUserId(): String {
         return auth.currentUser?.uid
-            ?: authManager?.getActiveSession()?.userId
-            ?: "guest_user"
+            ?: throw IllegalStateException("Authenticated Firebase user required.")
     }
 
-    fun getCurrentUserId(): String? = auth.currentUser?.uid ?: authManager?.getActiveSession()?.userId ?: "guest_user"
+    fun getCurrentUserId(): String? = auth.currentUser?.uid
 
     // --- USER PROFILE ---
     fun observeUserProfile(userId: String): Flow<UserProfile?> = flow {
         val path = "users/$userId"
+        if (auth.currentUser?.uid != userId) {
+            emit(null)
+            return@flow
+        }
         emitAll(
             db.collection("users").document(userId)
                 .snapshots()
@@ -69,33 +76,37 @@ class SwiftRepository(private val db: FirebaseFirestore, private val context: Co
         val uid = requireUserId()
         val docRef = db.collection("users").document(uid)
         try {
+            val safeName = profile.name.ifBlank { profile.username.ifBlank { "SWIFT User" } }
             val payload = mutableMapOf<String, Any?>(
                 "userId" to uid,
-                "name" to profile.name,
+                "name" to safeName,
+                "displayName" to safeName,
                 "username" to profile.username,
                 "email" to profile.email,
                 "bio" to profile.bio,
                 "avatarColor" to profile.avatarColor,
+                "avatarAccentHex" to profile.avatarColor,
                 "theme" to profile.theme,
                 "aiModel" to profile.aiModel,
-                "voiceSpeed" to profile.voiceSpeed,
-                "voicePitch" to profile.voicePitch,
+                "voiceSpeed" to profile.voiceSpeed.toDouble(),
+                "voicePitch" to profile.voicePitch.toDouble(),
                 "secretQuestion" to profile.secretQuestion,
                 "secretAnswer" to profile.secretAnswer,
                 "loginVerification" to profile.loginVerification,
                 "backgroundSandbox" to profile.backgroundSandbox,
                 "commandsCount" to profile.commandsCount,
                 "daysActive" to profile.daysActive,
-                "hoursSaved" to profile.hoursSaved,
+                "hoursSaved" to profile.hoursSaved.toDouble(),
                 "dailyCommands" to profile.dailyCommands,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            // If it's a new profile or doesn't have createdAt, set it
             val snapshot = docRef.get().await()
             if (!snapshot.exists()) {
                 payload["createdAt"] = FieldValue.serverTimestamp()
+                docRef.set(payload.filterValues { it != null }).await()
+            } else {
+                docRef.set(payload.filterValues { it != null }, SetOptions.merge()).await()
             }
-            docRef.set(payload.filterValues { it != null }).await()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -107,6 +118,10 @@ class SwiftRepository(private val db: FirebaseFirestore, private val context: Co
     // --- NOTES ---
     fun observeNotes(userId: String): Flow<List<UserNote>> = flow {
         val path = "users/$userId/notes"
+        if (auth.currentUser?.uid != userId) {
+            emit(emptyList())
+            return@flow
+        }
         emitAll(
             db.collection("users").document(userId).collection("notes")
                 .snapshots()
@@ -185,6 +200,10 @@ class SwiftRepository(private val db: FirebaseFirestore, private val context: Co
     // --- ACTIVITY LOGS ---
     fun observeLogs(userId: String): Flow<List<ActivityLog>> = flow {
         val path = "users/$userId/logs"
+        if (auth.currentUser?.uid != userId) {
+            emit(emptyList())
+            return@flow
+        }
         emitAll(
             db.collection("users").document(userId).collection("logs")
                 .snapshots()
@@ -240,11 +259,82 @@ class SwiftRepository(private val db: FirebaseFirestore, private val context: Co
         }
     }
 
+    // --- VOICE QUERIES (LAST 10 REAL-TIME STREAM) ---
+    fun observeLastTenVoiceQueries(userId: String): Flow<List<VoiceQueryItem>> = flow {
+        val path = "users/$userId/voiceQueries"
+        if (auth.currentUser?.uid != userId) {
+            emit(emptyList())
+            return@flow
+        }
+        emitAll(
+            db.collection("users").document(userId).collection("voiceQueries")
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(10)
+                .snapshots()
+                .map { snapshot -> snapshot.toObjects(VoiceQueryItem::class.java) }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == userId) {
+                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun recordVoiceQuery(
+        queryText: String,
+        source: String = "voice",
+        responsePreview: String = ""
+    ): String? {
+        val cleanQuery = queryText.trim().take(2000)
+        if (cleanQuery.isBlank()) return null
+        val uid = getCurrentUserId() ?: return null
+        val docRef = db.collection("users").document(uid).collection("voiceQueries").document()
+        val cleanSource = source.trim().ifBlank { "voice" }.take(40)
+        val payload = mutableMapOf<String, Any>(
+            "userId" to uid,
+            "queryText" to cleanQuery,
+            "source" to cleanSource,
+            "createdAt" to FieldValue.serverTimestamp()
+        )
+        val previewClean = responsePreview.trim().take(500)
+        if (previewClean.isNotBlank()) {
+            payload["responsePreview"] = previewClean
+        }
+        return try {
+            docRef.set(payload).await()
+            docRef.id
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docRef.path)
+            null
+        }
+    }
+
+    suspend fun deleteVoiceQuery(queryId: String) {
+        val uid = requireUserId()
+        val docRef = db.collection("users").document(uid).collection("voiceQueries").document(queryId)
+        try {
+            docRef.delete().await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docRef.path)
+            throw e
+        }
+    }
+
     // --- REAL-TIME COMMAND STATS ---
     suspend fun incrementCommandCount() {
         val uid = getCurrentUserId() ?: return
+        val docRef = db.collection("users").document(uid)
         try {
-            val docRef = db.collection("users").document(uid)
             db.runTransaction { transaction ->
                 val snapshot = transaction.get(docRef)
                 if (snapshot.exists()) {
@@ -260,26 +350,39 @@ class SwiftRepository(private val db: FirebaseFirestore, private val context: Co
                     )
                 }
             }.await()
-        } catch (_: Exception) {}
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docRef.path)
+        }
     }
 
     suspend fun resetStatsToZero() {
         val uid = getCurrentUserId() ?: return
+        val docRef = db.collection("users").document(uid)
         try {
-            db.collection("users").document(uid).update(
+            docRef.update(
                 mapOf(
                     "commandsCount" to 0L,
+                    "conversationCount" to 0L,
+                    "messageCount" to 0L,
+                    "activityCount" to 0L,
                     "daysActive" to 0L,
-                    "hoursSaved" to 0L,
+                    "hoursSaved" to 0.0,
                     "dailyCommands" to 0L,
+                    "statsResetAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
-        } catch (_: Exception) {}
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docRef.path)
+        }
     }
 
     // --- SEED INITIAL DATA FOR NEW USERS ---
-    suspend fun seedInitialDataIfEmpty(user: com.google.firebase.auth.FirebaseUser) {
+    suspend fun seedInitialDataIfEmpty(user: FirebaseUser) {
         val uid = user.uid
         val docRef = db.collection("users").document(uid)
         val profileSnap = docRef.get().await()
@@ -298,12 +401,6 @@ class SwiftRepository(private val db: FirebaseFirestore, private val context: Co
                 dailyCommands = 0L
             )
             saveUserProfile(defaultProfile)
-        } else {
-            // If existing profile was seeded with old 128 placeholder, reset to 0
-            val cmds = profileSnap.getLong("commandsCount") ?: 0L
-            if (cmds == 128L) {
-                resetStatsToZero()
-            }
         }
     }
 }

@@ -325,6 +325,233 @@ fun PermissionsSetupScreen(
                             }
                         }
                     }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    // ALL FILES ACCESS CONTROLLER CARD (Android 11+ MANAGE_EXTERNAL_STORAGE)
+                    val isAllFilesGranted = permissions.find { it.id == SwiftPermissionManager.ID_FILES_DOCS }?.isGranted
+                        ?: permissionManager.hasAllFilesAccess()
+
+                    androidx.compose.material3.Card(
+                        colors = androidx.compose.material3.CardDefaults.cardColors(
+                            containerColor = if (isAllFilesGranted) Color(0xFF132338) else Color(0xFF281C10)
+                        ),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Folder,
+                                    contentDescription = null,
+                                    tint = if (isAllFilesGranted) Color(0xFF22C55E) else Color(0xFFF59E0B),
+                                    modifier = Modifier.size(24.dp)
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        "All Files & Documents Access",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 15.sp,
+                                        color = Color.White
+                                    )
+                                    Text(
+                                        if (isAllFilesGranted) "Allowed in Android Settings" else "Not Allowed · Toggle needed",
+                                        fontSize = 12.sp,
+                                        color = if (isAllFilesGranted) Color(0xFF22C55E) else Color(0xFFF59E0B)
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            Text(
+                                if (isAllFilesGranted)
+                                    "All files access is granted. SWIFT can read, organize, and manage documents across storage."
+                                else
+                                    "Tap below to open Android's 'All files access' screen and turn the toggle ON for SWIFT.",
+                                fontSize = 12.sp,
+                                color = Color(0xFF94A3B8),
+                                lineHeight = 16.sp
+                            )
+
+                            Spacer(modifier = Modifier.height(12.dp))
+
+                            Button(
+                                onClick = {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                        permissionManager.openAllFilesAccessSettings()
+                                    } else {
+                                        singleLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                                    }
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (isAllFilesGranted) Color(0xFF1E293B) else MaterialTheme.colorScheme.primary
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(40.dp)
+                                    .testTag("all_files_access_button")
+                                    .btnBounce()
+                            ) {
+                                Text(
+                                    if (isAllFilesGranted) "Manage All Files Access" else "Allow Management of All Files",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    // NOTIFICATION & MEDIA SESSION ACCESS CARD
+                    val isNotifListenerGranted = permissions.find { it.id == SwiftPermissionManager.ID_NOTIFICATION_LISTENER }?.isGranted == true
+                    androidx.compose.material3.Card(
+                        colors = androidx.compose.material3.CardDefaults.cardColors(
+                            containerColor = if (isNotifListenerGranted) Color(0xFF132338) else Color(0xFF281C10)
+                        ),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Notifications,
+                                    contentDescription = null,
+                                    tint = if (isNotifListenerGranted) Color(0xFF22C55E) else Color(0xFFF59E0B),
+                                    modifier = Modifier.size(24.dp)
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        "Notification & Media Session Access",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 15.sp,
+                                        color = Color.White
+                                    )
+                                    Text(
+                                        if (isNotifListenerGranted) "Allowed in Android Settings" else "Off · Toggle needed for alerts & track metadata",
+                                        fontSize = 12.sp,
+                                        color = if (isNotifListenerGranted) Color(0xFF22C55E) else Color(0xFFF59E0B)
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            Text(
+                                if (isNotifListenerGranted)
+                                    "Enabled. SWIFT can read/dismiss notifications and inspect & control playing MediaSessions."
+                                else
+                                    "Tap below -> choose SWIFT -> turn ON Notification access so SWIFT can read/dismiss notifications and see playing tracks.",
+                                fontSize = 12.sp,
+                                color = Color(0xFF94A3B8),
+                                lineHeight = 16.sp
+                            )
+
+                            Spacer(modifier = Modifier.height(12.dp))
+
+                            Button(
+                                onClick = { permissionManager.openNotificationListenerSettings() },
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (isNotifListenerGranted) Color(0xFF1E293B) else MaterialTheme.colorScheme.primary
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(40.dp)
+                                    .testTag("notification_access_button")
+                                    .btnBounce()
+                            ) {
+                                Text(
+                                    if (isNotifListenerGranted) "Manage Notification Access" else "Enable Notification & Media Access",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    // ACCESSIBILITY UI CONTROL CARD
+                    val isAccessibilityGranted = permissions.find { it.id == SwiftPermissionManager.ID_ACCESSIBILITY }?.isGranted == true
+                    androidx.compose.material3.Card(
+                        colors = androidx.compose.material3.CardDefaults.cardColors(
+                            containerColor = if (isAccessibilityGranted) Color(0xFF132338) else Color(0xFF281C10)
+                        ),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Settings,
+                                    contentDescription = null,
+                                    tint = if (isAccessibilityGranted) Color(0xFF22C55E) else Color(0xFFF59E0B),
+                                    modifier = Modifier.size(24.dp)
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        "Accessibility UI Control",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 15.sp,
+                                        color = Color.White
+                                    )
+                                    Text(
+                                        if (isAccessibilityGranted) "Active · Hands-free UI & Uninstall" else "Off · Required for tap, type & auto-uninstall",
+                                        fontSize = 12.sp,
+                                        color = if (isAccessibilityGranted) Color(0xFF22C55E) else Color(0xFFF59E0B)
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            Text(
+                                if (isAccessibilityGranted)
+                                    "Enabled. SWIFT can read visible screens, tap controls, type into apps, and confirm tasks autonomously."
+                                else
+                                    "Tap below -> Installed apps -> SWIFT -> turn ON so SWIFT can tap, type, scroll, and automate multi-step tasks.",
+                                fontSize = 12.sp,
+                                color = Color(0xFF94A3B8),
+                                lineHeight = 16.sp
+                            )
+
+                            Spacer(modifier = Modifier.height(12.dp))
+
+                            Button(
+                                onClick = { permissionManager.openAccessibilitySettings() },
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (isAccessibilityGranted) Color(0xFF1E293B) else MaterialTheme.colorScheme.primary
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(40.dp)
+                                    .testTag("accessibility_access_button")
+                                    .btnBounce()
+                            ) {
+                                Text(
+                                    if (isAccessibilityGranted) "Manage Accessibility Control" else "Enable Accessibility UI Control",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -479,8 +706,26 @@ fun PermissionsSetupScreen(
                                 if (item.id == SwiftPermissionManager.ID_OVERLAY) {
                                     permissionManager.openOverlaySettings()
                                     selectedItem = null
+                                } else if (item.id == SwiftPermissionManager.ID_ACCESSIBILITY) {
+                                    permissionManager.openAccessibilitySettings()
+                                    selectedItem = null
+                                } else if (item.id == SwiftPermissionManager.ID_NOTIFICATION_LISTENER) {
+                                    permissionManager.openNotificationListenerSettings()
+                                    selectedItem = null
                                 } else if (item.id == SwiftPermissionManager.ID_FILES_DOCS) {
-                                    permissionManager.openAllFilesAccessSettings()
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                        permissionManager.openAllFilesAccessSettings()
+                                        selectedItem = null
+                                    } else if (item.manifestPermission != null) {
+                                        singleLauncher.launch(item.manifestPermission)
+                                    }
+                                } else if (item.id == SwiftPermissionManager.ID_PHOTOS_VIDEOS) {
+                                    selectedItem = null
+                                } else if (item.id == SwiftPermissionManager.ID_NEARBY_DEVICES) {
+                                    val nearby = permissionManager.getNearbyScanPermissions()
+                                    if (nearby.isNotEmpty()) {
+                                        multipleLauncher.launch(nearby.toTypedArray())
+                                    }
                                     selectedItem = null
                                 } else if (item.manifestPermission != null) {
                                     singleLauncher.launch(item.manifestPermission)
@@ -541,8 +786,26 @@ fun PermissionsSetupScreen(
                             if (item.id == SwiftPermissionManager.ID_OVERLAY) {
                                 permissionManager.openOverlaySettings()
                                 selectedItem = null
+                            } else if (item.id == SwiftPermissionManager.ID_ACCESSIBILITY) {
+                                permissionManager.openAccessibilitySettings()
+                                selectedItem = null
+                            } else if (item.id == SwiftPermissionManager.ID_NOTIFICATION_LISTENER) {
+                                permissionManager.openNotificationListenerSettings()
+                                selectedItem = null
                             } else if (item.id == SwiftPermissionManager.ID_FILES_DOCS) {
-                                permissionManager.openAllFilesAccessSettings()
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                    permissionManager.openAllFilesAccessSettings()
+                                    selectedItem = null
+                                } else if (item.manifestPermission != null) {
+                                    singleLauncher.launch(item.manifestPermission)
+                                }
+                            } else if (item.id == SwiftPermissionManager.ID_PHOTOS_VIDEOS) {
+                                selectedItem = null
+                            } else if (item.id == SwiftPermissionManager.ID_NEARBY_DEVICES) {
+                                val nearby = permissionManager.getNearbyScanPermissions()
+                                if (nearby.isNotEmpty()) {
+                                    multipleLauncher.launch(nearby.toTypedArray())
+                                }
                                 selectedItem = null
                             } else if (item.manifestPermission != null) {
                                 singleLauncher.launch(item.manifestPermission)
@@ -618,6 +881,8 @@ private fun getPermissionIcon(id: String): ImageVector {
         SwiftPermissionManager.ID_NOTIFICATIONS -> Icons.Default.Notifications
         SwiftPermissionManager.ID_NEARBY_DEVICES -> Icons.Default.Bluetooth
         SwiftPermissionManager.ID_OVERLAY -> Icons.Default.Layers
+        SwiftPermissionManager.ID_ACCESSIBILITY -> Icons.Default.Settings
+        SwiftPermissionManager.ID_NOTIFICATION_LISTENER -> Icons.Default.Notifications
         else -> Icons.Default.Settings
     }
 }

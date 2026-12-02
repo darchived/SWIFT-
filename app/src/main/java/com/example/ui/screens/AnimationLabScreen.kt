@@ -62,6 +62,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.platform.testTag
+import com.example.ui.components.SwiftAnimationCatalogItemCard
+import com.example.ui.components.SwiftAnimationStageBanner
+import com.example.ui.theme.SwiftAnimCategory
+import com.example.ui.theme.SwiftAnimationCatalog
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -116,6 +129,24 @@ fun AnimationLabScreen(
     var previewSuccessTrigger by remember { mutableStateOf(0) }
     var showBottomSheetPreview by remember { mutableStateOf(false) }
     var testButtonLoading by remember { mutableStateOf(false) }
+
+    // 108-Animation Catalog Browser State
+    var catalogSearch by remember { mutableStateOf("") }
+    var selectedAnimCategory by remember { mutableStateOf(SwiftAnimCategory.ALL) }
+    var selectedAnimSpec by remember { mutableStateOf(SwiftAnimationCatalog.ALL.first()) }
+    var stageReplaySeed by remember { mutableIntStateOf(0) }
+
+    val filteredCatalogSpecs = remember(catalogSearch, selectedAnimCategory) {
+        SwiftAnimationCatalog.ALL.filter { spec ->
+            val catMatch = selectedAnimCategory == SwiftAnimCategory.ALL || spec.category == selectedAnimCategory
+            val q = catalogSearch.trim()
+            val queryMatch = q.isEmpty() ||
+                spec.name.contains(q, ignoreCase = true) ||
+                spec.subtitle.contains(q, ignoreCase = true) ||
+                spec.category.label.contains(q, ignoreCase = true)
+            catMatch && queryMatch
+        }
+    }
 
     val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
@@ -564,6 +595,145 @@ fun AnimationLabScreen(
                         Spacer(modifier = Modifier.height(6.dp))
                         Text("Spring Bottom Sheet", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 12.sp)
                         Text("Tap to slide up", color = SwiftTextGrey, fontSize = 10.sp)
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(28.dp))
+
+            // SECTION 6: 108+ SWIFT ANIMATION CATALOG (TEXT, LOADING, ORBS, BUTTONS, CANVAS FX, ENTRANCES)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "108+ SWIFT ANIMATION CATALOG",
+                        color = Color(0xFF38BDF8),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.sp
+                    )
+                    Text(
+                        "Text effects, loaders, voice orbs, buttons, Canvas FX & transitions",
+                        color = SwiftTextGrey,
+                        fontSize = 11.sp
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFF38BDF8).copy(alpha = 0.16f))
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        "${filteredCatalogSpecs.size} live",
+                        color = Color(0xFF38BDF8),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            OutlinedTextField(
+                value = catalogSearch,
+                onValueChange = { catalogSearch = it },
+                placeholder = { Text("Search ${SwiftAnimationCatalog.ALL.size} animations (text, loading, orb...)", fontSize = 12.sp, color = SwiftTextGrey) },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = SwiftTextGrey, modifier = Modifier.size(18.dp)) },
+                singleLine = true,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = Color(0xFF38BDF8),
+                    unfocusedBorderColor = SwiftDarkBorder,
+                    focusedTextColor = Color.White,
+                    unfocusedTextColor = Color.White,
+                    focusedContainerColor = SwiftDarkSurface,
+                    unfocusedContainerColor = SwiftDarkSurface
+                ),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("anim_catalog_search")
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                items(SwiftAnimCategory.entries) { category ->
+                    val isSelectedCat = selectedAnimCategory == category
+                    FilterChip(
+                        selected = isSelectedCat,
+                        onClick = { selectedAnimCategory = category },
+                        label = {
+                            Text(
+                                category.label,
+                                fontSize = 11.sp,
+                                fontWeight = if (isSelectedCat) FontWeight.Bold else FontWeight.Medium
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = Color(0xFF38BDF8),
+                            selectedLabelColor = Color.Black,
+                            containerColor = SwiftDarkSurface,
+                            labelColor = Color.White
+                        )
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            SwiftAnimationStageBanner(
+                selected = selectedAnimSpec,
+                replaySeed = stageReplaySeed,
+                onReplay = { stageReplaySeed++ }
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            if (filteredCatalogSpecs.isEmpty()) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(SwiftDarkSurface)
+                        .border(BorderStroke(1.dp, SwiftDarkBorder), RoundedCornerShape(14.dp))
+                        .padding(24.dp)
+                ) {
+                    Text(
+                        "No animations match \"$catalogSearch\"",
+                        color = SwiftTextGrey,
+                        fontSize = 13.sp
+                    )
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    filteredCatalogSpecs.chunked(2).forEach { pair ->
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            pair.forEach { spec ->
+                                SwiftAnimationCatalogItemCard(
+                                    spec = spec,
+                                    isSelected = selectedAnimSpec.id == spec.id,
+                                    onClick = {
+                                        selectedAnimSpec = spec
+                                        stageReplaySeed++
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            if (pair.size == 1) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
                     }
                 }
             }

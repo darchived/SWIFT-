@@ -18,8 +18,16 @@ data class MemoryRecord(
     val createdAt: Long = System.currentTimeMillis()
 )
 
+data class MemoryChange(
+    val id: String = UUID.randomUUID().toString(),
+    val action: String, // ADD, UPDATE, FORGET, CLEAR, IMPORT
+    val summary: String,
+    val beforeSnapshot: List<MemoryRecord>,
+    val timestampMs: Long = System.currentTimeMillis()
+)
+
 /**
- * Enterprise Long-Term Memory Engine for SWIFT.
+ * Enterprise Long-Term Memory Engine for SWIFT (upgraded with nanoMuse ranked bigram recall & undo log).
  * Stores structured preferences, project notes, and learned facts persistently.
  * Injects recalled memories into AI prompts to enable persistent personal knowledge.
  */
@@ -31,6 +39,7 @@ class SwiftMemoryManager(context: Context) {
         private const val TAG = "SwiftMemoryManager"
         private const val PREFS_PREFIX = "swift_long_term_memory"
         private const val KEY_MEMORIES_JSON = "memories_records_v1"
+        private const val MAX_UNDO_HISTORY = 25
 
         @Volatile
         private var instance: SwiftMemoryManager? = null
@@ -63,6 +72,19 @@ class SwiftMemoryManager(context: Context) {
                 }
             }
         }
+
+        /**
+         * Word + CJK character bigram tokenizer (adapted from nanoMuse `memory/store.py`).
+         */
+        fun tokenizeWithBigrams(text: String): Set<String> {
+            val lower = text.lowercase()
+            val words = Regex("[\\p{L}\\p{Nd}_]{2,}").findAll(lower).map { it.value }.toMutableSet()
+            val cjkChars = lower.filter { ch -> Character.UnicodeBlock.of(ch) == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS }
+            for (i in 0 until (cjkChars.length - 1)) {
+                words.add(cjkChars.substring(i, i + 2))
+            }
+            return words
+        }
     }
 
     @Volatile
@@ -71,6 +93,12 @@ class SwiftMemoryManager(context: Context) {
 
     private val _memories = MutableStateFlow<List<MemoryRecord>>(emptyList())
     val memories: StateFlow<List<MemoryRecord>> = _memories.asStateFlow()
+
+    private val changeHistory = mutableListOf<MemoryChange>()
+    private val _canUndo = MutableStateFlow(false)
+    val canUndo: StateFlow<Boolean> = _canUndo.asStateFlow()
+    private val _lastChangeSummary = MutableStateFlow<String?>(null)
+    val lastChangeSummary: StateFlow<String?> = _lastChangeSummary.asStateFlow()
 
     init {
         loadMemories()
@@ -81,11 +109,23 @@ class SwiftMemoryManager(context: Context) {
         val clean = userId?.trim()?.takeIf { it.isNotBlank() }
         if (clean == activeUserId && _memories.value.isNotEmpty()) return
         activeUserId = clean
+        changeHistory.clear()
+        _canUndo.value = false
+        _lastChangeSummary.value = null
         prefs = appContext.getSharedPreferences(prefsNameFor(clean), Context.MODE_PRIVATE)
         loadMemories()
     }
 
     fun getBoundUserId(): String? = activeUserId
+
+    private fun recordUndoSnapshot(action: String, summary: String, before: List<MemoryRecord>) {
+        changeHistory.add(MemoryChange(action = action, summary = summary, beforeSnapshot = before.toList()))
+        while (changeHistory.size > MAX_UNDO_HISTORY) {
+            changeHistory.removeAt(0)
+        }
+        _canUndo.value = changeHistory.isNotEmpty()
+        _lastChangeSummary.value = summary
+    }
 
     private fun loadMemories() {
         try {
@@ -141,7 +181,8 @@ class SwiftMemoryManager(context: Context) {
      */
     @Synchronized
     fun remember(key: String, value: String, category: String = "PREFERENCE"): MemoryRecord {
-        val currentList = _memories.value.toMutableList()
+        val before = _memories.value.toList()
+        val currentList = before.toMutableList()
         val existingIndex = currentList.indexOfFirst {
             it.key.equals(key.trim(), ignoreCase = true) ||
                 it.value.contains(key.trim(), ignoreCase = true)
@@ -150,6 +191,7 @@ class SwiftMemoryManager(context: Context) {
         val record = if (existingIndex != -1) {
             val updated = currentList[existingIndex].copy(value = value.trim(), category = category)
             currentList[existingIndex] = updated
+            recordUndoSnapshot("UPDATE", "Updated '${updated.key}'", before)
             updated
         } else {
             val newRecord = MemoryRecord(
@@ -159,6 +201,7 @@ class SwiftMemoryManager(context: Context) {
                 category = category
             )
             currentList.add(0, newRecord)
+            recordUndoSnapshot("ADD", "Saved '${newRecord.key}'", before)
             newRecord
         }
 
@@ -176,12 +219,110 @@ class SwiftMemoryManager(context: Context) {
         if (lower.isBlank() || lower.contains("all") || lower.contains("everything")) {
             return all
         }
-        return all.filter { mem ->
-            lower.contains(mem.key.lowercase()) ||
-                lower.contains(mem.value.lowercase()) ||
-                mem.key.lowercase().contains(lower) ||
-                mem.value.lowercase().contains(lower)
+        return recallRanked(query, limit = all.size.coerceAtLeast(1)).ifEmpty {
+            all.filter { mem ->
+                lower.contains(mem.key.lowercase()) ||
+                    lower.contains(mem.value.lowercase()) ||
+                    mem.key.lowercase().contains(lower) ||
+                    mem.value.lowercase().contains(lower)
+            }
         }
+    }
+
+    /**
+     * Scored lexical + bigram recall (adapted from nanoMuse memory engine) prioritizing most relevant entries.
+     */
+    fun recallRanked(query: String, limit: Int = 8): List<MemoryRecord> {
+        val all = _memories.value
+        if (all.isEmpty()) return emptyList()
+        val lower = query.lowercase().trim()
+        if (lower.isBlank()) return all.take(limit)
+        val qTokens = tokenizeWithBigrams(lower)
+        val scored = all.mapNotNull { mem ->
+            val keyLower = mem.key.lowercase()
+            val valLower = mem.value.lowercase()
+            var score = 0
+            if (lower.contains(keyLower) || keyLower.contains(lower)) score += 6
+            if (lower.contains(valLower) || valLower.contains(lower)) score += 4
+            if (qTokens.isNotEmpty()) {
+                val mTokens = tokenizeWithBigrams("$keyLower $valLower")
+                score += qTokens.count { it in mTokens } * 2
+            }
+            if (score > 0) mem to score else null
+        }.sortedByDescending { it.second }.map { it.first }
+        return scored.take(limit)
+    }
+
+    /**
+     * Undo the most recent mutation (add, update, forget, clear, import).
+     */
+    @Synchronized
+    fun undoLastChange(): String? {
+        if (changeHistory.isEmpty()) return null
+        val last = changeHistory.removeAt(changeHistory.size - 1)
+        saveToDisk(last.beforeSnapshot)
+        _canUndo.value = changeHistory.isNotEmpty()
+        _lastChangeSummary.value = changeHistory.lastOrNull()?.summary
+        return "Undid: ${last.summary}"
+    }
+
+    /**
+     * Export current memories as portable JSON.
+     */
+    fun exportMemoriesJson(): String {
+        val arr = JSONArray()
+        _memories.value.forEach { m ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", m.id)
+                    put("key", m.key)
+                    put("value", m.value)
+                    put("category", m.category)
+                    put("createdAt", m.createdAt)
+                }
+            )
+        }
+        return JSONObject().apply {
+            put("product", "SWIFT")
+            put("schema", "swift-memory-v1")
+            put("count", _memories.value.size)
+            put("memories", arr)
+        }.toString(2)
+    }
+
+    /**
+     * Import portable JSON memories (merges cleanly and supports Undo).
+     */
+    @Synchronized
+    fun importMemoriesJson(rawJson: String): Int {
+        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return 0
+        val arr = root.optJSONArray("memories") ?: return 0
+        val before = _memories.value.toList()
+        val merged = before.toMutableList()
+        var imported = 0
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val k = o.optString("key").trim()
+            val v = o.optString("value").trim()
+            val cat = o.optString("category", "PREFERENCE").trim().ifBlank { "PREFERENCE" }
+            if (k.isNotBlank() && v.isNotBlank()) {
+                val idx = merged.indexOfFirst { it.key.equals(k, ignoreCase = true) }
+                val rec = MemoryRecord(
+                    id = o.optString("id", UUID.randomUUID().toString()).ifBlank { UUID.randomUUID().toString() },
+                    key = k,
+                    value = v,
+                    category = cat,
+                    createdAt = o.optLong("createdAt", System.currentTimeMillis())
+                )
+                if (idx >= 0) merged[idx] = rec else merged.add(0, rec)
+                imported++
+            }
+        }
+        if (imported > 0) {
+            recordUndoSnapshot("IMPORT", "Imported $imported memory item(s)", before)
+            saveToDisk(merged)
+        }
+        return imported
     }
 
     /**
@@ -189,9 +330,12 @@ class SwiftMemoryManager(context: Context) {
      */
     @Synchronized
     fun forgetById(id: String): Boolean {
-        val currentList = _memories.value.toMutableList()
+        val before = _memories.value.toList()
+        val hit = before.firstOrNull { it.id == id } ?: return false
+        val currentList = before.toMutableList()
         val removed = currentList.removeAll { it.id == id }
         if (removed) {
+            recordUndoSnapshot("FORGET", "Removed '${hit.key}'", before)
             saveToDisk(currentList)
             Log.i(TAG, "Memory removed by id: $id")
         }
@@ -204,7 +348,8 @@ class SwiftMemoryManager(context: Context) {
     @Synchronized
     fun forgetByQuery(topic: String): Int {
         val lower = topic.lowercase().trim()
-        val currentList = _memories.value.toMutableList()
+        val before = _memories.value.toList()
+        val currentList = before.toMutableList()
         val initialSize = currentList.size
         currentList.removeAll { mem ->
             mem.key.lowercase().contains(lower) ||
@@ -213,6 +358,7 @@ class SwiftMemoryManager(context: Context) {
         }
         val count = initialSize - currentList.size
         if (count > 0) {
+            recordUndoSnapshot("FORGET", "Removed $count memory item(s) matching '$topic'", before)
             saveToDisk(currentList)
             Log.i(TAG, "Removed $count memories matching '$topic'")
         }
@@ -224,18 +370,27 @@ class SwiftMemoryManager(context: Context) {
      */
     @Synchronized
     fun clearAll() {
+        val before = _memories.value.toList()
+        if (before.isNotEmpty()) {
+            recordUndoSnapshot("CLEAR", "Cleared ${before.size} memory item(s)", before)
+        }
         saveToDisk(emptyList())
         Log.i(TAG, "All memories wiped successfully.")
     }
 
     /**
-     * Formats all active memories into a compact prompt context block for Gemini
+     * Formats active memories (prioritizing ranked hits for [queryHint] when present) into a compact prompt block.
      */
-    fun formatMemoriesForPrompt(): String {
+    fun formatMemoriesForPrompt(queryHint: String? = null, maxItems: Int = 20): String {
         val all = _memories.value
         if (all.isEmpty()) return ""
+        val selected = if (!queryHint.isNullOrBlank() && all.size > maxItems) {
+            (recallRanked(queryHint, limit = maxItems / 2) + all).distinctBy { it.id }.take(maxItems)
+        } else {
+            all.take(maxItems)
+        }
         val sb = StringBuilder("=== SWIFT LONG-TERM MEMORY (PERSISTENT FACTS & USER PREFERENCES) ===\n")
-        all.forEach { mem ->
+        selected.forEach { mem ->
             sb.append("- [${mem.category}] ${mem.key}: ${mem.value}\n")
         }
         sb.append("=====================================================================\n")

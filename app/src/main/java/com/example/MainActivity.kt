@@ -36,13 +36,17 @@ import com.example.ui.components.SwiftDrawerContent
 import com.example.ui.screens.AboutScreen
 import com.example.ui.screens.AccountPrivacySecurityScreen
 import com.example.ui.screens.AiEditorScreen
+import com.example.ui.screens.AiProviderSetupScreen
 import com.example.ui.screens.AnimationLabScreen
 import com.example.ui.screens.AssistantScreen
 import com.example.ui.screens.AuthScreen
+import com.example.ui.screens.ChangelogCenterScreen
+import com.example.ui.screens.CodingStudioScreen
 import com.example.ui.screens.FloatingAssistantStudioScreen
 import com.example.ui.screens.GoogleProfileSetupScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.IntegrationsScreen
+import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.LoadingScreen
 import com.example.ui.screens.LogsScreen
 import com.example.ui.screens.ModulesScreen
@@ -51,11 +55,14 @@ import com.example.ui.screens.PermissionsSetupScreen
 import com.example.ui.screens.ProfileCustomizationScreen
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.QuickActionsScreen
+import com.example.ui.screens.ResearchScreen
 import com.example.ui.screens.SourceSurveyScreen
 import com.example.ui.screens.StorageMemoryScreen
+import com.example.ui.screens.SwiftConnectScreen
 import com.example.ui.screens.ThemePreferenceScreen
 import com.example.ui.screens.ToolsScreen
-import com.example.ui.screens.VerifyEmailScreen
+import com.example.ui.screens.UpdateCenterScreen
+import com.example.ui.screens.UserProfileScreen
 import com.example.ui.screens.VoicePersonalizationScreen
 import com.example.ui.screens.WelcomeSequenceScreen
 import com.example.ui.theme.SwiftTheme
@@ -80,6 +87,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         configureAppCheck(this, intent)
+        com.example.system.SwiftClipboardLocationAndMacroStore.ensureClipboardListener(applicationContext)
         enableEdgeToEdge()
 
         setContent {
@@ -93,7 +101,6 @@ class MainActivity : ComponentActivity() {
                     viewModel.requestOpenChatHistory()
                     viewModel.navigateTo(ScreenDestination.ASSISTANT)
                 }
-                viewModel.handleIncomingIntent(intent)
             }
 
             SwiftTheme(darkTheme = isDarkTheme) {
@@ -112,7 +119,6 @@ class MainActivity : ComponentActivity() {
             activeViewModel?.requestOpenChatHistory()
             activeViewModel?.navigateTo(ScreenDestination.ASSISTANT)
         }
-        activeViewModel?.handleIncomingIntent(intent)
     }
 
     private fun requestStartupPermissions() {
@@ -154,11 +160,28 @@ fun SwiftAppRoot(viewModel: SwiftMainViewModel) {
 
     val showBottomBar = currentScreen in listOf(
         ScreenDestination.HOME,
+        ScreenDestination.LIBRARY,
+        ScreenDestination.CODING_STUDIO,
         ScreenDestination.LOGS,
         ScreenDestination.ASSISTANT,
         ScreenDestination.TOOLS,
         ScreenDestination.PROFILE,
         ScreenDestination.SETTINGS
+    )
+
+    val drawerEnabled = currentScreen in listOf(
+        ScreenDestination.HOME,
+        ScreenDestination.ASSISTANT,
+        ScreenDestination.LIBRARY,
+        ScreenDestination.CODING_STUDIO,
+        ScreenDestination.CONNECT_HUB,
+        ScreenDestination.RESEARCH,
+        ScreenDestination.LOGS,
+        ScreenDestination.TOOLS,
+        ScreenDestination.PROFILE,
+        ScreenDestination.SETTINGS,
+        ScreenDestination.UPDATES,
+        ScreenDestination.CHANGELOG
     )
 
     BackHandler(
@@ -183,7 +206,7 @@ fun SwiftAppRoot(viewModel: SwiftMainViewModel) {
 
     ModalNavigationDrawer(
         drawerState = drawerState,
-        gesturesEnabled = showBottomBar,
+        gesturesEnabled = drawerEnabled,
         drawerContent = {
             SwiftDrawerContent(
                 viewModel = viewModel,
@@ -214,10 +237,6 @@ fun SwiftAppRoot(viewModel: SwiftMainViewModel) {
                         onFinished = { viewModel.navigateTo(ScreenDestination.AUTH) }
                     )
                     ScreenDestination.AUTH -> AuthScreen(viewModel = viewModel)
-                    ScreenDestination.VERIFY_EMAIL -> VerifyEmailScreen(
-                        viewModel = viewModel,
-                        onBack = { viewModel.navigateBack() }
-                    )
                     ScreenDestination.GOOGLE_PROFILE_SETUP -> GoogleProfileSetupScreen(viewModel = viewModel)
                     ScreenDestination.WELCOME -> WelcomeSequenceScreen(
                         viewModel = viewModel,
@@ -237,7 +256,8 @@ fun SwiftAppRoot(viewModel: SwiftMainViewModel) {
                     )
                     ScreenDestination.ASSISTANT -> AssistantScreen(
                         viewModel = viewModel,
-                        onBack = { if (!viewModel.navigateBack()) viewModel.navigateTo(ScreenDestination.HOME) }
+                        onBack = { if (!viewModel.navigateBack()) viewModel.navigateTo(ScreenDestination.HOME) },
+                        onOpenDrawer = { scope.launch { drawerState.open() } }
                     )
                     ScreenDestination.AI_EDITOR -> AiEditorScreen(
                         viewModel = viewModel,
@@ -289,6 +309,11 @@ fun SwiftAppRoot(viewModel: SwiftMainViewModel) {
                     )
                     ScreenDestination.CONNECTED_ACCOUNTS -> IntegrationsScreen(
                         viewModel = viewModel,
+                        onBack = { if (!viewModel.navigateBack()) viewModel.navigateTo(ScreenDestination.PROFILE) },
+                        onOpenProviderSetup = { viewModel.navigateTo(ScreenDestination.AI_PROVIDER_SETUP) }
+                    )
+                    ScreenDestination.AI_PROVIDER_SETUP -> AiProviderSetupScreen(
+                        viewModel = viewModel,
                         onBack = { if (!viewModel.navigateBack()) viewModel.navigateTo(ScreenDestination.PROFILE) }
                     )
                     ScreenDestination.ANIMATION_LAB -> AnimationLabScreen(
@@ -300,6 +325,34 @@ fun SwiftAppRoot(viewModel: SwiftMainViewModel) {
                         onBack = { if (!viewModel.navigateBack()) viewModel.navigateTo(ScreenDestination.HOME) }
                     )
                     ScreenDestination.FLOATING_STUDIO -> FloatingAssistantStudioScreen(
+                        viewModel = viewModel,
+                        onBack = { if (!viewModel.navigateBack()) viewModel.navigateTo(ScreenDestination.HOME) }
+                    )
+                    ScreenDestination.USER_PROFILE -> UserProfileScreen(
+                        viewModel = viewModel,
+                        onBack = { if (!viewModel.navigateBack()) viewModel.navigateTo(ScreenDestination.PROFILE) }
+                    )
+                    ScreenDestination.LIBRARY -> LibraryScreen(
+                        viewModel = viewModel,
+                        onBack = { if (!viewModel.navigateBack()) viewModel.navigateTo(ScreenDestination.HOME) }
+                    )
+                    ScreenDestination.CODING_STUDIO -> CodingStudioScreen(
+                        viewModel = viewModel,
+                        onBack = { if (!viewModel.navigateBack()) viewModel.navigateTo(ScreenDestination.HOME) }
+                    )
+                    ScreenDestination.CONNECT_HUB -> SwiftConnectScreen(
+                        viewModel = viewModel,
+                        onBack = { if (!viewModel.navigateBack()) viewModel.navigateTo(ScreenDestination.HOME) }
+                    )
+                    ScreenDestination.RESEARCH -> ResearchScreen(
+                        viewModel = viewModel,
+                        onBack = { if (!viewModel.navigateBack()) viewModel.navigateTo(ScreenDestination.HOME) }
+                    )
+                    ScreenDestination.UPDATES -> UpdateCenterScreen(
+                        viewModel = viewModel,
+                        onBack = { if (!viewModel.navigateBack()) viewModel.navigateTo(ScreenDestination.HOME) }
+                    )
+                    ScreenDestination.CHANGELOG -> ChangelogCenterScreen(
                         viewModel = viewModel,
                         onBack = { if (!viewModel.navigateBack()) viewModel.navigateTo(ScreenDestination.HOME) }
                     )

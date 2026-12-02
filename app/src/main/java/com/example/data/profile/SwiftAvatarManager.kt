@@ -138,4 +138,33 @@ object SwiftAvatarManager {
         val file = getLocalAvatarFile(context, userId)
         if (file.exists()) file.delete()
     }
+
+    fun encodeThumbnailBase64(jpegBytes: ByteArray): String? {
+        return try {
+            val bmp = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size) ?: return null
+            val scaled = Bitmap.createScaledBitmap(bmp, 192, 192, true)
+            if (scaled != bmp) bmp.recycle()
+            var q = 80
+            var outBytes: ByteArray
+            do {
+                val baos = ByteArrayOutputStream()
+                scaled.compress(Bitmap.CompressFormat.JPEG, q, baos)
+                outBytes = baos.toByteArray()
+                q -= 10
+            } while (outBytes.size > 150_000 && q >= 30)
+            scaled.recycle()
+            android.util.Base64.encodeToString(outBytes, android.util.Base64.NO_WRAP)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun decodeBase64Bytes(encoded: String?): ByteArray? {
+        if (encoded.isNullOrBlank()) return null
+        return try {
+            android.util.Base64.decode(encoded, android.util.Base64.NO_WRAP)
+        } catch (_: Exception) {
+            null
+        }
+    }
 }

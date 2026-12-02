@@ -149,7 +149,7 @@ fun AboutScreen(
             )
 
             Text(
-                "Version 1.0.0 (Production Build)",
+                "Version ${com.example.BuildConfig.VERSION_NAME} (Build ${com.example.BuildConfig.VERSION_CODE})",
                 style = MaterialTheme.typography.bodySmall,
                 color = Color.Gray,
                 fontSize = 11.sp,
@@ -158,7 +158,7 @@ fun AboutScreen(
 
             Spacer(modifier = Modifier.height(24.dp))
 
-            // Credits Card
+            // App Info Card
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -170,7 +170,46 @@ fun AboutScreen(
             ) {
                 Column {
                     Text(
-                        "Credits & Architecture",
+                        "What SWIFT Does (App Info)",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    InfoBulletRow(
+                        title = "Always-Ready Floating Overlay & Voice Wake",
+                        detail = "Summon SWIFT from any app using the floating bubble or hands-free wake word. Customize the bubble with the SW glyph, SWIFT logo, or your own uploaded image."
+                    )
+                    InfoBulletRow(
+                        title = "Gemini AI & Live Device Automation",
+                        detail = "Chat, analyze images/documents, launch installed apps, toggle hardware flashlight, record screen tools, and run quick actions."
+                    )
+                    InfoBulletRow(
+                        title = "Cross-Update Firebase Database Persistence",
+                        detail = "Signing in with Continue with Email / Google preserves your profile, joined date, conversations, last 10 voice queries, floating look, and voice preferences across every app update."
+                    )
+                    InfoBulletRow(
+                        title = "108+ Motion & Animation Engine",
+                        detail = "Includes 108 interactive typography, loader, voice orb, sync pulse, spring card, and procedural Canvas animations configurable in SWIFT Animation Lab."
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // Credits Card
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(MaterialTheme.colorScheme.surface)
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(20.dp))
+                    .padding(20.dp)
+                    .animPopIn(delayMillis = 60)
+            ) {
+                Column {
+                    Text(
+                        "Creator & Team Credits",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface
@@ -178,15 +217,16 @@ fun AboutScreen(
 
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    CreditRow(title = "Created by", name = "St3rLight", badge = "Lead Creator")
-                    CreditRow(title = "Developers", name = "Akalali Devs", badge = "Core Dev")
-                    CreditRow(title = "Contributors", name = "Bash Group", badge = "Ecosystem")
+                    CreditRow(title = "Created & Directed by", name = "St3rLight", badge = "Lead Creator")
+                    CreditRow(title = "Core Android & Compose", name = "Akalali Devs", badge = "Core Dev")
+                    CreditRow(title = "System Modules & Ecosystem", name = "Bash Group", badge = "Contributors")
+                    CreditRow(title = "Community & Testers", name = "SWIFT Users & Beta Crew", badge = "Special Thanks")
                 }
             }
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // Check Update & Dialogs
+            // Check Update & Changelog
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -194,13 +234,7 @@ fun AboutScreen(
                     .background(MaterialTheme.colorScheme.surface)
                     .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp))
                     .clickable {
-                        isCheckingUpdate = true
-                        scope.launch {
-                            delay(1200)
-                            isCheckingUpdate = false
-                            Toast.makeText(context, "SWIFT v1.0.0 is the latest version", Toast.LENGTH_SHORT).show()
-                            viewModel.showNotification("SWIFT is up to date")
-                        }
+                        viewModel.navigateTo(com.example.ui.ScreenDestination.UPDATES)
                     }
                     .padding(16.dp)
                     .btnBounce()
@@ -239,6 +273,48 @@ fun AboutScreen(
                     } else {
                         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = Color.Gray)
                     }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // Changelog Center Shortcut
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(MaterialTheme.colorScheme.surface)
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp))
+                    .clickable { viewModel.navigateTo(com.example.ui.ScreenDestination.CHANGELOG) }
+                    .padding(16.dp)
+                    .btnBounce()
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Default.Star,
+                        contentDescription = null,
+                        tint = Color(0xFF38BDF8),
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "Changelog Center",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            "View SWIFT 3.4 open-source timeline & fixes",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.Gray,
+                            fontSize = 11.sp
+                        )
+                    }
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = Color.Gray)
                 }
             }
 
@@ -334,12 +410,13 @@ fun AboutScreen(
             title = { Text("Open Source Licenses") },
             text = {
                 Text(
-                    "SWIFT utilizes open source components under the Apache 2.0 license:\n\n" +
-                    "• Jetpack Compose & AndroidX\n" +
-                    "• Firebase SDKs & App Check\n" +
-                    "• Google Credential Manager\n" +
-                    "• Gemini Generative AI SDK\n\n" +
-                    "Built with high-fidelity native Kotlin components.",
+                    "SWIFT is open-source software released under GPL-3.0-or-later and built upon the nanoMuse open-source foundation (plus inspirations from OpenMinis, Mika, and Remodex).\n\n" +
+                    "Key Components & Licenses:\n" +
+                    "• nanoMuse Foundation Core (GPL-3.0-or-later)\n" +
+                    "• Jetpack Compose & AndroidX (Apache 2.0)\n" +
+                    "• Firebase SDKs & App Check (Apache 2.0)\n" +
+                    "• Google Credential Manager & Gemini SDK (Apache 2.0)\n\n" +
+                    "Created by St3rLight · Akalali Devs · Bash Group.",
                     fontSize = 12.sp
                 )
             },
@@ -411,5 +488,30 @@ private fun CreditRow(title: String, name: String, badge: String) {
                 fontSize = 10.sp
             )
         }
+    }
+}
+
+@Composable
+private fun InfoBulletRow(title: String, detail: String) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp)
+    ) {
+        Text(
+            title,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.primary,
+            fontSize = 13.sp
+        )
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            detail,
+            style = MaterialTheme.typography.bodySmall,
+            color = Color.Gray,
+            fontSize = 12.sp,
+            lineHeight = 17.sp
+        )
     }
 }

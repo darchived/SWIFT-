@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -31,9 +32,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -47,6 +52,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -72,6 +78,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.model.SwiftLanguageCatalog
 import com.example.data.model.SwiftProfileCatalog
 import com.example.data.model.SwiftUserProfile
 import com.example.data.profile.SwiftAvatarManager
@@ -423,14 +430,36 @@ fun VoicePersonalizationScreen(
 ) {
     val scope = rememberCoroutineScope()
     val savedVoice by viewModel.voicePreferences.collectAsState()
+    val autoSpeak by viewModel.autoSpeakResponses.collectAsState()
+    val fetchedVoices by viewModel.elevenLabsVoices.collectAsState()
     var prefs by remember(savedVoice) { mutableStateOf(savedVoice) }
+    var elevenConnected by remember(savedVoice) { mutableStateOf(viewModel.isElevenLabsConnected()) }
+    var showResetVoiceDialog by remember { mutableStateOf(false) }
+    var showElevenKeyDialog by remember { mutableStateOf(false) }
+    var elevenKeyInput by remember { mutableStateOf("") }
+    var elevenKeyError by remember { mutableStateOf<String?>(null) }
+    var isConnectingEleven by remember { mutableStateOf(false) }
+    var showAllLanguagesDialog by remember { mutableStateOf(false) }
+    var langSearchQuery by remember { mutableStateOf("") }
+
+    val voiceCatalog = remember(fetchedVoices) {
+        fetchedVoices.ifEmpty { SwiftVoiceEngine.ELEVENLABS_PRESETS }
+    }
+
+    val cancelAndRevert: () -> Unit = {
+        viewModel.voiceEngine.applyPreferences(savedVoice, persist = false)
+        prefs = savedVoice
+        onBack()
+    }
+
+    BackHandler(onBack = cancelAndRevert)
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Voice Personalization", fontWeight = FontWeight.Bold) },
+                title = { Text("Voice & Language Studio", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = cancelAndRevert) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
@@ -447,6 +476,29 @@ fun VoicePersonalizationScreen(
                 .padding(16.dp)
                 .testTag("voice_personalization_screen")
         ) {
+            // Auto-Speak Replies Card
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MaterialTheme.colorScheme.surface)
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Speak Wake & AI Replies Aloud", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Text("SWIFT speaks when you say 'Swift' and replies in voice & chat", fontSize = 11.sp, color = Color.Gray)
+                }
+                Switch(
+                    checked = autoSpeak,
+                    onCheckedChange = { viewModel.setAutoSpeakResponses(it) },
+                    modifier = Modifier.testTag("auto_speak_switch")
+                )
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
             Text("Voice Engine Provider", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
             Spacer(modifier = Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -457,8 +509,176 @@ fun VoicePersonalizationScreen(
                 )
                 FilterChip(
                     selected = prefs.provider == "elevenlabs",
-                    onClick = { prefs = prefs.copy(provider = "elevenlabs") },
+                    onClick = {
+                        if (!elevenConnected) {
+                            elevenKeyError = null
+                            showElevenKeyDialog = true
+                        } else {
+                            prefs = prefs.copy(provider = "elevenlabs")
+                        }
+                    },
                     label = { Text("ElevenLabs Neural API") }
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+            // ElevenLabs Step-by-Step Guide & Connection Card
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xFF0F172A))
+                    .border(1.dp, if (elevenConnected) Color(0xFF22C55E).copy(alpha = 0.5f) else Color(0xFF334155), RoundedCornerShape(14.dp))
+                    .padding(14.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            if (elevenConnected) Icons.Default.CloudDone else Icons.Default.Key,
+                            contentDescription = null,
+                            tint = if (elevenConnected) Color(0xFF22C55E) else Color(0xFF38BDF8),
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            if (elevenConnected) "ElevenLabs Connected (${voiceCatalog.size} voices)" else "Connect ElevenLabs for Voice Switching",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    "1. Connect your ElevenLabs API key  2. Sync voices from your account  3. Pick any voice below and Save!",
+                    fontSize = 11.sp,
+                    color = Color(0xFF94A3B8)
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            elevenKeyError = null
+                            showElevenKeyDialog = true
+                        },
+                        modifier = Modifier.weight(1f).testTag("connect_elevenlabs_voice_button")
+                    ) {
+                        Text(if (elevenConnected) "Update Key" else "Connect Key", fontSize = 12.sp)
+                    }
+                    if (elevenConnected) {
+                        OutlinedButton(
+                            onClick = { viewModel.fetchElevenLabsVoices() },
+                            modifier = Modifier.weight(1f).testTag("refresh_elevenlabs_voices_button")
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Sync Voices", fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                viewModel.updateElevenLabsKey("")
+                                elevenConnected = false
+                                prefs = prefs.copy(provider = "android_tts")
+                            }
+                        ) {
+                            Text("Remove", fontSize = 12.sp, color = Color(0xFFFCA5A5))
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+            Text("Voice Selector (${voiceCatalog.size} Voices)", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+            Text("Tap a voice to switch SWIFT's active voice:", fontSize = 11.sp, color = Color.Gray)
+            Spacer(modifier = Modifier.height(6.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(voiceCatalog, key = { it.voiceId }) { preset ->
+                    val isSelected = prefs.elevenLabsVoiceId == preset.voiceId
+                    Column(
+                        modifier = Modifier
+                            .width(155.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (isSelected) Color(0xFF0284C7).copy(alpha = 0.22f) else MaterialTheme.colorScheme.surface)
+                            .border(
+                                1.5.dp,
+                                if (isSelected) Color(0xFF38BDF8) else MaterialTheme.colorScheme.outlineVariant,
+                                RoundedCornerShape(12.dp)
+                            )
+                            .clickable {
+                                prefs = prefs.copy(
+                                    provider = if (elevenConnected) "elevenlabs" else prefs.provider,
+                                    voiceId = preset.voiceId,
+                                    elevenLabsVoiceId = preset.voiceId,
+                                    voiceName = preset.name,
+                                    gender = preset.gender,
+                                    style = preset.style,
+                                    accentLabel = preset.accent
+                                )
+                            }
+                            .padding(10.dp)
+                    ) {
+                        Text(
+                            preset.name,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isSelected) Color(0xFF38BDF8) else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            "${preset.gender.replaceFirstChar { it.uppercase() }} · ${preset.accent}",
+                            fontSize = 10.sp,
+                            color = Color.Gray,
+                            maxLines = 1
+                        )
+                        Text(
+                            preset.style,
+                            fontSize = 10.sp,
+                            color = Color(0xFF94A3B8),
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+            Text("Language (Speaking, Listening & Typing)", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+            Text("Defaults: English (US) & English (UK) — or pick any global language:", fontSize = 11.sp, color = Color.Gray)
+            Spacer(modifier = Modifier.height(6.dp))
+            val currentLangSpec = SwiftLanguageCatalog.findByCode(prefs.languageCode)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                SwiftLanguageCatalog.PRIMARY_DEFAULTS.forEach { defCode ->
+                    val spec = SwiftLanguageCatalog.findByCode(defCode)
+                    FilterChip(
+                        selected = prefs.languageCode.equals(spec.code, ignoreCase = true),
+                        onClick = { prefs = prefs.copy(languageCode = spec.code, accentLabel = spec.label) },
+                        label = { Text(spec.label, fontSize = 12.sp) }
+                    )
+                }
+                OutlinedButton(
+                    onClick = { showAllLanguagesDialog = true },
+                    modifier = Modifier.testTag("open_all_languages_button")
+                ) {
+                    Icon(Icons.Default.Language, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("All (${SwiftLanguageCatalog.ALL_LANGUAGES.size})", fontSize = 12.sp)
+                }
+            }
+            if (currentLangSpec.code !in SwiftLanguageCatalog.PRIMARY_DEFAULTS) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    "Selected: ${currentLangSpec.label} (${currentLangSpec.nativeName})",
+                    fontSize = 12.sp,
+                    color = Color(0xFF38BDF8),
+                    fontWeight = FontWeight.Medium
                 )
             }
 
@@ -486,38 +706,6 @@ fun VoicePersonalizationScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
-            Text("Voice Preset", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(SwiftVoiceEngine.ELEVENLABS_PRESETS) { preset ->
-                    FilterChip(
-                        selected = prefs.elevenLabsVoiceId == preset.voiceId,
-                        onClick = {
-                            prefs = prefs.copy(
-                                elevenLabsVoiceId = preset.voiceId,
-                                voiceName = preset.name,
-                                gender = preset.gender,
-                                style = preset.style,
-                                accentLabel = preset.accent
-                            )
-                        },
-                        label = { Text(preset.name, fontSize = 12.sp) }
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-            Text("Language & Accent", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(SwiftVoiceEngine.SUPPORTED_LANGUAGES) { (code, label) ->
-                    FilterChip(
-                        selected = prefs.languageCode == code,
-                        onClick = { prefs = prefs.copy(languageCode = code, accentLabel = label) },
-                        label = { Text(label, fontSize = 12.sp) }
-                    )
-                }
-            }
-
             Spacer(modifier = Modifier.height(16.dp))
             Text("Speaking Speed: ${"%.2f".format(prefs.speed)}x", fontSize = 13.sp, fontWeight = FontWeight.Medium)
             Slider(value = prefs.speed, onValueChange = { prefs = prefs.copy(speed = it) }, valueRange = 0.5f..2.0f)
@@ -532,7 +720,7 @@ fun VoicePersonalizationScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 OutlinedButton(
                     onClick = {
-                        viewModel.voiceEngine.applyPreferences(prefs)
+                        viewModel.voiceEngine.applyPreferences(prefs, persist = true)
                         viewModel.voiceEngine.previewCurrentVoice()
                     },
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
@@ -543,10 +731,7 @@ fun VoicePersonalizationScreen(
                     Text("Preview Voice")
                 }
                 OutlinedButton(
-                    onClick = {
-                        prefs = viewModel.voiceEngine.resetToDefault()
-                        viewModel.showNotification("Voice settings reset to defaults")
-                    },
+                    onClick = { showResetVoiceDialog = true },
                     modifier = Modifier.weight(1f).testTag("voice_reset_button")
                 ) {
                     Icon(Icons.Default.RestartAlt, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -555,13 +740,21 @@ fun VoicePersonalizationScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = cancelAndRevert,
+                modifier = Modifier.fillMaxWidth().testTag("voice_cancel_button")
+            ) {
+                Text("Cancel")
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
             Button(
                 onClick = {
                     scope.launch {
-                        viewModel.voiceEngine.applyPreferences(prefs)
+                        viewModel.voiceEngine.applyPreferences(prefs, persist = true)
                         viewModel.cloudSyncManager.savePrivacyAndVoicePreferences(voice = prefs)
-                        viewModel.showNotification("Voice settings saved & synced")
+                        viewModel.showNotification("Voice & language settings saved (${currentLangSpec.label})")
                         onBack()
                     }
                 },
@@ -571,5 +764,141 @@ fun VoicePersonalizationScreen(
                 Text("Save Voice Personalization", fontWeight = FontWeight.Bold)
             }
         }
+    }
+
+    if (showElevenKeyDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!isConnectingEleven) showElevenKeyDialog = false },
+            title = { Text("Connect ElevenLabs API", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Paste your ElevenLabs xi-api-key. SWIFT verifies it live and downloads all your voices into encrypted storage so you can switch voices anytime.",
+                        fontSize = 12.sp,
+                        color = Color(0xFF94A3B8)
+                    )
+                    OutlinedTextField(
+                        value = elevenKeyInput,
+                        onValueChange = { elevenKeyInput = it; elevenKeyError = null },
+                        label = { Text("ElevenLabs API Key") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("elevenlabs_key_input")
+                    )
+                    if (elevenKeyError != null) {
+                        Text(elevenKeyError.orEmpty(), color = Color(0xFFEF4444), fontSize = 12.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !isConnectingEleven && elevenKeyInput.isNotBlank(),
+                    onClick = {
+                        isConnectingEleven = true
+                        elevenKeyError = null
+                        scope.launch {
+                            val res = viewModel.connectElevenLabsKeyAndSwitch(elevenKeyInput)
+                            isConnectingEleven = false
+                            res.onSuccess { msg ->
+                                elevenConnected = true
+                                prefs = prefs.copy(provider = "elevenlabs")
+                                showElevenKeyDialog = false
+                                elevenKeyInput = ""
+                                viewModel.showNotification(msg)
+                            }.onFailure { err ->
+                                elevenKeyError = err.message ?: "Unable to verify ElevenLabs API key."
+                            }
+                        }
+                    },
+                    modifier = Modifier.testTag("confirm_elevenlabs_key_button")
+                ) {
+                    Text(if (isConnectingEleven) "Verifying..." else "Connect & Load Voices")
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !isConnectingEleven, onClick = { showElevenKeyDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showAllLanguagesDialog) {
+        val list = SwiftLanguageCatalog.search(langSearchQuery)
+        AlertDialog(
+            onDismissRequest = { showAllLanguagesDialog = false },
+            title = { Text("Select SWIFT Language", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = langSearchQuery,
+                        onValueChange = { langSearchQuery = it },
+                        placeholder = { Text("Search language (English, Tagalog, Spanish...)", fontSize = 12.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(280.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        list.forEach { spec ->
+                            val selected = prefs.languageCode.equals(spec.code, ignoreCase = true)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (selected) Color(0xFF0284C7).copy(alpha = 0.25f) else Color(0xFF1E293B))
+                                    .clickable {
+                                        prefs = prefs.copy(languageCode = spec.code, accentLabel = spec.label)
+                                        showAllLanguagesDialog = false
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(spec.label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                                    Text(spec.nativeName, fontSize = 11.sp, color = Color(0xFF94A3B8))
+                                }
+                                if (selected) {
+                                    Text("✓", color = Color(0xFF22C55E), fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAllLanguagesDialog = false }) { Text("Close") }
+            }
+        )
+    }
+
+    if (showResetVoiceDialog) {
+        AlertDialog(
+            onDismissRequest = { showResetVoiceDialog = false },
+            title = { Text("Reset Voice Draft?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Resets your draft sliders, language (English US), and preset to defaults. Tap Cancel on the screen anytime to keep your previous saved voice.",
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        prefs = com.example.data.model.SwiftVoicePreferences()
+                        showResetVoiceDialog = false
+                        viewModel.showNotification("Voice draft reset to defaults")
+                    }
+                ) { Text("Reset Draft") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetVoiceDialog = false }) { Text("Keep Editing") }
+            }
+        )
     }
 }

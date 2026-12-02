@@ -11,6 +11,10 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
     function isValidId(id) {
       return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -23,117 +27,598 @@ service cloud.firestore {
       return resource.data;
     }
 
-    function isValidUserProfile(data) {
-      return data.userId is string && data.userId == request.auth.uid &&
-             data.name is string && data.name.size() > 0 && data.name.size() <= 100 &&
-             data.email is string && data.email.size() > 0 && data.email.size() <= 200 &&
-             (!('username' in data) || (data.username is string && data.username.size() <= 100)) &&
-             (!('bio' in data) || (data.bio is string && data.bio.size() <= 500)) &&
-             (!('avatarColor' in data) || (data.avatarColor is string && data.avatarColor.size() <= 30)) &&
-             (!('theme' in data) || (data.theme is string && data.theme.size() <= 20)) &&
-             (!('aiModel' in data) || (data.aiModel is string && data.aiModel.size() <= 50)) &&
-             (!('voiceSpeed' in data) || (data.voiceSpeed is number)) &&
-             (!('voicePitch' in data) || (data.voicePitch is number)) &&
-             (!('secretQuestion' in data) || (data.secretQuestion is string && data.secretQuestion.size() <= 200)) &&
-             (!('secretAnswer' in data) || (data.secretAnswer is string && data.secretAnswer.size() <= 200)) &&
-             (!('loginVerification' in data) || (data.loginVerification is bool)) &&
-             (!('backgroundSandbox' in data) || (data.backgroundSandbox is bool)) &&
-             (!('commandsCount' in data) || (data.commandsCount is int)) &&
-             (!('daysActive' in data) || (data.daysActive is int)) &&
-             (!('hoursSaved' in data) || (data.hoursSaved is int)) &&
-             (!('dailyCommands' in data) || (data.dailyCommands is int));
+    function isValidOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
     }
 
-    function isValidUserNote(data) {
-      return data.userId is string && data.userId == request.auth.uid &&
+    function isValidOptionalBool(data, field) {
+      return !(field in data) || (data[field] is bool);
+    }
+
+    function isValidOptionalInt(data, field) {
+      return !(field in data) || (data[field] is int);
+    }
+
+    function isValidOptionalTimestamp(data, field) {
+      return !(field in data) || (data[field] is timestamp && data[field] <= request.time);
+    }
+
+    function isValidUsernameClaim(data, usernameLower) {
+      return data.keys().hasAll(['userId', 'username', 'createdAt']) &&
+             data.keys().hasOnly(['userId', 'username', 'createdAt']) &&
+             usernameLower.matches('^[a-z0-9_]{3,24}$') &&
+             data.userId is string && data.userId == request.auth.uid &&
+             data.username is string && data.username.matches('^[a-zA-Z0-9_]{3,24}$') &&
+             data.username.lower() == usernameLower &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidUserProfile(d, userId) {
+      return d.keys().hasAll(['userId', 'email', 'createdAt', 'updatedAt']) &&
+             d.keys().hasOnly([
+               'userId', 'name', 'displayName', 'username', 'email', 'emailVerified', 'bio',
+               'avatarType', 'builtinAvatarId', 'avatarUrl', 'avatarDataBase64',
+               'avatarColor', 'avatarBgHex', 'avatarAccentHex', 'avatarDecoration',
+               'profileTheme', 'theme', 'reducedMotion', 'aiModel',
+               'voiceProvider', 'voiceId', 'voiceName', 'voiceGender', 'voiceStyle',
+               'voiceSpeed', 'voicePitch', 'voiceVolume', 'voiceLanguage', 'voiceAccent',
+               'elevenLabsVoiceId', 'privacyProfileVisibility', 'privacyShowStats',
+               'privacyShowBio', 'privacyChatHistoryCloudSync', 'privacySaveMemory',
+               'privacyAllowDiagnostics', 'secretQuestion', 'secretAnswer',
+               'loginVerification', 'backgroundSandbox', 'commandsCount',
+               'conversationCount', 'messageCount', 'activityCount', 'daysActive',
+               'hoursSaved', 'dailyCommands', 'lastUsernameChangeAt', 'statsResetAt',
+               'floatingConfigJson', 'floatingIconBase64', 'createdAt', 'updatedAt'
+             ]) &&
+             d.userId is string && d.userId == userId &&
+             d.email is string && d.email.size() > 0 && d.email.size() <= 200 &&
+             (!('name' in d) || (d.name is string && d.name.size() > 0 && d.name.size() <= 100)) &&
+             (!('displayName' in d) || (d.displayName is string && d.displayName.size() > 0 && d.displayName.size() <= 100)) &&
+             (!('username' in d) || (d.username is string && d.username.size() <= 100)) &&
+             (!('bio' in d) || (d.bio is string && d.bio.size() <= 500)) &&
+             (!('avatarDataBase64' in d) || (d.avatarDataBase64 is string && d.avatarDataBase64.size() <= 250000)) &&
+             (!('floatingConfigJson' in d) || (d.floatingConfigJson is string && d.floatingConfigJson.size() <= 8000)) &&
+             (!('floatingIconBase64' in d) || (d.floatingIconBase64 is string && d.floatingIconBase64.size() <= 250000)) &&
+             (!('commandsCount' in d) || (d.commandsCount is int && d.commandsCount >= 0)) &&
+             (!('conversationCount' in d) || (d.conversationCount is int && d.conversationCount >= 0)) &&
+             (!('messageCount' in d) || (d.messageCount is int && d.messageCount >= 0)) &&
+             (!('activityCount' in d) || (d.activityCount is int && d.activityCount >= 0)) &&
+             (!('daysActive' in d) || (d.daysActive is int && d.daysActive >= 0)) &&
+             (!('dailyCommands' in d) || (d.dailyCommands is int && d.dailyCommands >= 0)) &&
+             (!('hoursSaved' in d) || (d.hoursSaved is number && d.hoursSaved >= 0)) &&
+             (!('lastUsernameChangeAt' in d) || (d.lastUsernameChangeAt is timestamp && d.lastUsernameChangeAt <= request.time)) &&
+             (!('statsResetAt' in d) || (d.statsResetAt is timestamp && d.statsResetAt <= request.time));
+    }
+
+    function isValidVoiceQuery(data, userId) {
+      return data.keys().hasAll(['userId', 'queryText', 'source', 'createdAt']) &&
+             data.keys().hasOnly(['userId', 'queryText', 'source', 'responsePreview', 'createdAt']) &&
+             data.userId is string && data.userId == userId &&
+             data.queryText is string && data.queryText.size() > 0 && data.queryText.size() <= 2000 &&
+             data.source is string && data.source.size() > 0 && data.source.size() <= 40 &&
+             isValidOptionalString(data, 'responsePreview', 500);
+    }
+
+    function isValidUserNote(data, userId) {
+      return data.keys().hasAll(['userId', 'title', 'content', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['userId', 'title', 'content', 'category', 'createdAt', 'updatedAt']) &&
+             data.userId is string && data.userId == userId &&
              data.title is string && data.title.size() > 0 && data.title.size() <= 200 &&
              data.content is string && data.content.size() <= 10000 &&
-             (!('category' in data) || (data.category is string && data.category.size() <= 50));
+             isValidOptionalString(data, 'category', 50);
     }
 
-    function isValidActivityLog(data) {
-      return data.userId is string && data.userId == request.auth.uid &&
+    function isValidActivityLog(data, userId) {
+      return data.keys().hasAll(['userId', 'title', 'category', 'status', 'createdAt']) &&
+             data.keys().hasOnly(['userId', 'title', 'description', 'category', 'status', 'createdAt']) &&
+             data.userId is string && data.userId == userId &&
              data.title is string && data.title.size() > 0 && data.title.size() <= 200 &&
-             (!('description' in data) || (data.description is string && data.description.size() <= 1000)) &&
+             isValidOptionalString(data, 'description', 1000) &&
              data.category is string && data.category.size() <= 50 &&
              data.status is string && data.status.size() <= 50;
     }
 
-    function isValidQuickAction(data) {
-      return data.userId is string && data.userId == request.auth.uid &&
+    function isValidQuickAction(data, userId) {
+      return data.keys().hasAll(['userId', 'title', 'actionType', 'createdAt']) &&
+             data.keys().hasOnly(['userId', 'title', 'subtitle', 'icon', 'actionType', 'command', 'enabled', 'createdAt']) &&
+             data.userId is string && data.userId == userId &&
              data.title is string && data.title.size() > 0 && data.title.size() <= 100 &&
-             (!('subtitle' in data) || (data.subtitle is string && data.subtitle.size() <= 200)) &&
-             (!('icon' in data) || (data.icon is string && data.icon.size() <= 50)) &&
+             isValidOptionalString(data, 'subtitle', 200) &&
+             isValidOptionalString(data, 'icon', 50) &&
              data.actionType is string && data.actionType.size() <= 50 &&
-             (!('command' in data) || (data.command is string && data.command.size() <= 500)) &&
-             (!('enabled' in data) || (data.enabled is bool));
+             isValidOptionalString(data, 'command', 500) &&
+             isValidOptionalBool(data, 'enabled');
     }
 
-    match /users/{userId} {
-      allow get: if isSignedIn() && request.auth.uid == userId;
+    function isValidConversation(data, userId) {
+      return data.keys().hasAll(['userId', 'title', 'source', 'isDeleted', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly([
+               'userId', 'title', 'source', 'isDeleted',
+               'parentThreadId', 'branchAnchorMessageId', 'archived', 'pinned',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.userId is string && data.userId == userId &&
+             data.title is string && data.title.size() > 0 && data.title.size() <= 200 &&
+             data.source is string && data.source.size() > 0 && data.source.size() <= 40 &&
+             data.isDeleted is bool &&
+             isValidOptionalString(data, 'parentThreadId', 128) &&
+             isValidOptionalString(data, 'branchAnchorMessageId', 128) &&
+             isValidOptionalBool(data, 'archived') &&
+             isValidOptionalBool(data, 'pinned');
+    }
 
-      allow create: if isSignedIn() && request.auth.uid == userId &&
-                       incoming().userId == request.auth.uid &&
+    function isValidChatMessage(data, userId) {
+      return data.keys().hasAll(['userId', 'threadId', 'sender', 'text', 'createdAt']) &&
+             data.keys().hasOnly([
+               'userId', 'threadId', 'sender', 'text', 'sourceLabel',
+               'isError', 'isLocalFallback', 'attachedFileName',
+               'feedback', 'imagesJson', 'sourcesJson', 'editedAtMs', 'createdAt'
+             ]) &&
+             data.userId is string && data.userId == userId &&
+             data.threadId is string && data.threadId.size() > 0 && data.threadId.size() <= 128 &&
+             data.sender is string && data.sender in ['user', 'swift'] &&
+             data.text is string && data.text.size() <= 50000 &&
+             isValidOptionalString(data, 'sourceLabel', 120) &&
+             isValidOptionalBool(data, 'isError') &&
+             isValidOptionalBool(data, 'isLocalFallback') &&
+             isValidOptionalString(data, 'attachedFileName', 256) &&
+             isValidOptionalString(data, 'feedback', 20) &&
+             isValidOptionalString(data, 'imagesJson', 20000) &&
+             isValidOptionalString(data, 'sourcesJson', 20000) &&
+             isValidOptionalInt(data, 'editedAtMs');
+    }
+
+    function isValidMemory(data, userId) {
+      return data.keys().hasAll(['userId', 'memoryKey', 'memoryValue', 'category', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['userId', 'memoryKey', 'memoryValue', 'category', 'createdAt', 'updatedAt']) &&
+             data.userId is string && data.userId == userId &&
+             data.memoryKey is string && data.memoryKey.size() > 0 && data.memoryKey.size() <= 150 &&
+             data.memoryValue is string && data.memoryValue.size() > 0 && data.memoryValue.size() <= 5000 &&
+             data.category is string && data.category.size() > 0 && data.category.size() <= 50;
+    }
+
+    function isValidConnection(data, userId, providerId) {
+      return data.keys().hasAll(['userId', 'provider', 'status', 'updatedAt']) &&
+             data.keys().hasOnly([
+               'userId', 'provider', 'accountName', 'accountEmail',
+               'status', 'scopes', 'syncStatus', 'lastSyncedAt', 'updatedAt'
+             ]) &&
+             data.userId is string && data.userId == userId &&
+             data.provider is string && data.provider == providerId &&
+             isValidOptionalString(data, 'accountName', 150) &&
+             isValidOptionalString(data, 'accountEmail', 200) &&
+             data.status is string && data.status in ['connected', 'disconnected', 'reauth_required', 'not_configured'] &&
+             (!('scopes' in data) || (data.scopes is list && data.scopes.size() <= 20)) &&
+             isValidOptionalString(data, 'syncStatus', 120) &&
+             isValidOptionalTimestamp(data, 'lastSyncedAt');
+    }
+
+    function isValidLibraryItem(data, userId) {
+      return data.keys().hasAll(['userId', 'title', 'mediaCategory', 'origin', 'syncState', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly([
+               'userId', 'title', 'fileName', 'mimeType', 'mediaCategory', 'origin',
+               'folderId', 'isFavorite', 'sizeBytes', 'checksumSha256', 'remoteUrl',
+               'sourcePageUrl', 'sourceWebsite', 'author', 'licenseInfo', 'syncState',
+               'deviceId', 'lastOpenedAt', 'openCount', 'createdAt', 'updatedAt'
+             ]) &&
+             data.userId is string && data.userId == userId &&
+             data.title is string && data.title.size() > 0 && data.title.size() <= 250 &&
+             data.mediaCategory is string && data.mediaCategory.size() <= 40 &&
+             data.origin is string && data.origin in ['AI_GENERATED', 'INTERNET_RETRIEVED', 'USER_UPLOADED', 'EDITED', 'CODE_PROJECT'] &&
+             data.syncState is string && data.syncState in ['LOCAL_ONLY', 'CLOUD_SYNCED', 'UPLOADING', 'DOWNLOADING', 'OFFLINE'] &&
+             isValidOptionalString(data, 'fileName', 256) &&
+             isValidOptionalString(data, 'mimeType', 120) &&
+             isValidOptionalString(data, 'folderId', 128) &&
+             isValidOptionalBool(data, 'isFavorite') &&
+             isValidOptionalInt(data, 'sizeBytes') &&
+             isValidOptionalString(data, 'checksumSha256', 128) &&
+             isValidOptionalString(data, 'remoteUrl', 2000) &&
+             isValidOptionalString(data, 'sourcePageUrl', 2000) &&
+             isValidOptionalString(data, 'sourceWebsite', 200) &&
+             isValidOptionalString(data, 'author', 200) &&
+             isValidOptionalString(data, 'licenseInfo', 200) &&
+             isValidOptionalString(data, 'deviceId', 128) &&
+             isValidOptionalInt(data, 'lastOpenedAt') &&
+             isValidOptionalInt(data, 'openCount');
+    }
+
+    function isValidLibraryFolder(data, userId) {
+      return data.keys().hasAll(['userId', 'name', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['userId', 'name', 'accentHex', 'createdAt', 'updatedAt']) &&
+             data.userId is string && data.userId == userId &&
+             data.name is string && data.name.size() > 0 && data.name.size() <= 100 &&
+             isValidOptionalString(data, 'accentHex', 20);
+    }
+
+    function isValidCodeProject(data, userId) {
+      return data.keys().hasAll(['userId', 'title', 'language', 'filesJson', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['userId', 'title', 'language', 'description', 'filesJson', 'isFavorite', 'createdAt', 'updatedAt']) &&
+             data.userId is string && data.userId == userId &&
+             data.title is string && data.title.size() > 0 && data.title.size() <= 150 &&
+             data.language is string && data.language.size() > 0 && data.language.size() <= 40 &&
+             data.filesJson is string && data.filesJson.size() <= 200000 &&
+             isValidOptionalString(data, 'description', 1000) &&
+             isValidOptionalBool(data, 'isFavorite');
+    }
+
+    function isValidPairedDevice(data, userId) {
+      return data.keys().hasAll(['userId', 'deviceName', 'platform', 'transportMode', 'updatedAt']) &&
+             data.keys().hasOnly([
+               'userId', 'deviceName', 'aliasName', 'platform', 'osVersion', 'transportMode', 'lanEndpoint',
+               'appVersion', 'batteryPercent', 'capabilitiesCsv', 'permissionsSummary', 'isOnline', 'isRevoked',
+               'lastSignalPayload', 'lastCommandPayload', 'registeredAt', 'lastSeenAt', 'updatedAt'
+             ]) &&
+             data.userId is string && data.userId == userId &&
+             data.deviceName is string && data.deviceName.size() > 0 && data.deviceName.size() <= 100 &&
+             isValidOptionalString(data, 'aliasName', 100) &&
+             data.platform is string && data.platform in ['ANDROID', 'WINDOWS', 'MACOS', 'LINUX'] &&
+             isValidOptionalString(data, 'osVersion', 80) &&
+             data.transportMode is string && data.transportMode in ['LAN_DIRECT', 'WEBRTC_P2P', 'FIRESTORE_RELAYED', 'OFFLINE'] &&
+             isValidOptionalString(data, 'lanEndpoint', 256) &&
+             isValidOptionalString(data, 'appVersion', 40) &&
+             isValidOptionalInt(data, 'batteryPercent') &&
+             isValidOptionalString(data, 'capabilitiesCsv', 500) &&
+             isValidOptionalString(data, 'permissionsSummary', 500) &&
+             isValidOptionalBool(data, 'isOnline') &&
+             isValidOptionalBool(data, 'isRevoked') &&
+             isValidOptionalString(data, 'lastSignalPayload', 20000) &&
+             isValidOptionalString(data, 'lastCommandPayload', 4000) &&
+             isValidOptionalTimestamp(data, 'registeredAt') &&
+             isValidOptionalTimestamp(data, 'lastSeenAt');
+    }
+
+    function isValidDeviceCommand(data, userId) {
+      return data.keys().hasAll(['userId', 'targetDeviceId', 'sourceDeviceId', 'action', 'status', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly([
+               'userId', 'targetDeviceId', 'targetDeviceName', 'sourceDeviceId', 'sourceDeviceName',
+               'action', 'arg', 'status', 'resultMessage', 'resultPayloadJson', 'expiresAtMs', 'createdAt', 'updatedAt'
+             ]) &&
+             data.userId is string && data.userId == userId &&
+             isValidId(data.targetDeviceId) &&
+             isValidId(data.sourceDeviceId) &&
+             isValidOptionalString(data, 'targetDeviceName', 100) &&
+             isValidOptionalString(data, 'sourceDeviceName', 100) &&
+             data.action is string && data.action.size() > 0 && data.action.size() <= 80 &&
+             isValidOptionalString(data, 'arg', 2000) &&
+             data.status is string && data.status in ['PENDING', 'RUNNING', 'SUCCEEDED', 'LOCKED_QUEUED', 'FAILED', 'REJECTED', 'REVOKED'] &&
+             isValidOptionalString(data, 'resultMessage', 2000) &&
+             isValidOptionalString(data, 'resultPayloadJson', 250000) &&
+             isValidOptionalInt(data, 'expiresAtMs');
+    }
+
+    function isValidPairingCode(data, userId) {
+      return data.keys().hasAll(['userId', 'code', 'initiatorDeviceId', 'consumed', 'expiresAtMs', 'createdAt']) &&
+             data.keys().hasOnly(['userId', 'code', 'initiatorDeviceId', 'initiatorName', 'lanHint', 'consumed', 'expiresAtMs', 'createdAt']) &&
+             data.userId is string && data.userId == userId &&
+             data.code is string && data.code.matches('^[0-9A-Z]{6,12}$') &&
+             data.initiatorDeviceId is string && data.initiatorDeviceId.size() <= 128 &&
+             data.consumed is bool &&
+             data.expiresAtMs is int &&
+             isValidOptionalString(data, 'initiatorName', 100) &&
+             isValidOptionalString(data, 'lanHint', 256);
+    }
+
+    function isValidFileTransfer(data, userId) {
+      return data.keys().hasAll(['userId', 'fileName', 'sourceDevice', 'targetDevice', 'status', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly([
+               'userId', 'fileName', 'sourceDevice', 'targetDevice', 'sizeBytes',
+               'bytesTransferred', 'checksumSha256', 'status', 'errorMessage', 'createdAt', 'updatedAt'
+             ]) &&
+             data.userId is string && data.userId == userId &&
+             data.fileName is string && data.fileName.size() > 0 && data.fileName.size() <= 256 &&
+             data.sourceDevice is string && data.sourceDevice.size() <= 128 &&
+             data.targetDevice is string && data.targetDevice.size() <= 128 &&
+             data.status is string && data.status in ['QUEUED', 'TRANSFERRING', 'PAUSED', 'COMPLETED', 'FAILED', 'CANCELLED'] &&
+             isValidOptionalInt(data, 'sizeBytes') &&
+             isValidOptionalInt(data, 'bytesTransferred') &&
+             isValidOptionalString(data, 'checksumSha256', 128) &&
+             isValidOptionalString(data, 'errorMessage', 500);
+    }
+
+    function isValidChangelogRead(data, userId) {
+      return data.keys().hasAll(['userId', 'readVersions', 'updatedAt']) &&
+             data.keys().hasOnly(['userId', 'readVersions', 'updatedAt']) &&
+             data.userId is string && data.userId == userId &&
+             data.readVersions is list && data.readVersions.size() <= 100;
+    }
+
+    // Unique Username Claim Registry: single-doc lookup only (no list, zero PII)
+    match /usernames/{usernameLower} {
+      allow get: if isSignedIn() && isValidId(usernameLower);
+      allow list: if false;
+      allow create: if isSignedIn() &&
+                       isValidId(usernameLower) &&
+                       !exists(/databases/$(database)/documents/usernames/$(usernameLower)) &&
+                       isValidUsernameClaim(incoming(), usernameLower);
+      allow update: if false;
+      allow delete: if isSignedIn() && existing().userId == request.auth.uid;
+    }
+
+    // Private User Root & Owned Subcollections
+    match /users/{userId} {
+      allow get: if isOwner(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
                        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
-                       isValidUserProfile(incoming());
+                       isValidUserProfile(incoming(), userId);
 
-      allow update: if isSignedIn() && request.auth.uid == userId &&
+      allow update: if isOwner(userId) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
-                       isValidUserProfile(incoming());
+                       isValidUserProfile(incoming(), userId);
 
-      allow delete: if isSignedIn() && request.auth.uid == userId;
+      allow delete: if isOwner(userId);
 
       match /notes/{noteId} {
-        allow get, list: if isSignedIn() && request.auth.uid == userId;
+        allow get, list: if isOwner(userId);
 
-        allow create: if isSignedIn() && request.auth.uid == userId &&
-                         incoming().userId == request.auth.uid &&
+        allow create: if isOwner(userId) &&
+                         isValidId(noteId) &&
                          incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
                          incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
-                         isValidUserNote(incoming());
+                         isValidUserNote(incoming(), userId);
 
-        allow update: if isSignedIn() && request.auth.uid == userId &&
+        allow update: if isOwner(userId) &&
                          incoming().userId == existing().userId &&
                          incoming().createdAt == existing().createdAt &&
                          incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
-                         isValidUserNote(incoming());
+                         isValidUserNote(incoming(), userId);
 
-        allow delete: if isSignedIn() && request.auth.uid == userId;
+        allow delete: if isOwner(userId);
       }
 
       match /logs/{logId} {
-        allow get, list: if isSignedIn() && request.auth.uid == userId;
+        allow get, list: if isOwner(userId);
 
-        allow create: if isSignedIn() && request.auth.uid == userId &&
-                         incoming().userId == request.auth.uid &&
+        allow create: if isOwner(userId) &&
+                         isValidId(logId) &&
                          incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
-                         isValidActivityLog(incoming());
+                         isValidActivityLog(incoming(), userId);
 
-        allow update: if isSignedIn() && request.auth.uid == userId &&
+        allow update: if isOwner(userId) &&
                          incoming().userId == existing().userId &&
                          incoming().createdAt == existing().createdAt &&
-                         isValidActivityLog(incoming());
+                         isValidActivityLog(incoming(), userId);
 
-        allow delete: if isSignedIn() && request.auth.uid == userId;
+        allow delete: if isOwner(userId);
+      }
+
+      match /voiceQueries/{queryId} {
+        allow get, list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(queryId) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         isValidVoiceQuery(incoming(), userId);
+
+        allow update: if false;
+        allow delete: if isOwner(userId);
       }
 
       match /quickActions/{actionId} {
-        allow get, list: if isSignedIn() && request.auth.uid == userId;
+        allow get, list: if isOwner(userId);
 
-        allow create: if isSignedIn() && request.auth.uid == userId &&
-                         incoming().userId == request.auth.uid &&
+        allow create: if isOwner(userId) &&
+                         isValidId(actionId) &&
                          incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
-                         isValidQuickAction(incoming());
+                         isValidQuickAction(incoming(), userId);
 
-        allow update: if isSignedIn() && request.auth.uid == userId &&
+        allow update: if isOwner(userId) &&
                          incoming().userId == existing().userId &&
                          incoming().createdAt == existing().createdAt &&
-                         isValidQuickAction(incoming());
+                         isValidQuickAction(incoming(), userId);
 
-        allow delete: if isSignedIn() && request.auth.uid == userId;
+        allow delete: if isOwner(userId);
+      }
+
+      match /conversations/{threadId} {
+        allow get, list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(threadId) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidConversation(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidConversation(incoming(), userId);
+
+        allow delete: if isOwner(userId);
+      }
+
+      match /messages/{messageId} {
+        allow get, list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(messageId) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         isValidChatMessage(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidChatMessage(incoming(), userId);
+
+        allow delete: if isOwner(userId);
+      }
+
+      match /memories/{memoryId} {
+        allow get, list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(memoryId) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidMemory(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidMemory(incoming(), userId);
+
+        allow delete: if isOwner(userId);
+      }
+
+      match /connections/{providerId} {
+        allow get, list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(providerId) &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidConnection(incoming(), userId, providerId);
+
+        allow update: if isOwner(userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidConnection(incoming(), userId, providerId);
+
+        allow delete: if isOwner(userId);
+      }
+
+      match /libraryItems/{itemId} {
+        allow get, list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(itemId) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidLibraryItem(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidLibraryItem(incoming(), userId);
+
+        allow delete: if isOwner(userId);
+      }
+
+      match /folders/{folderId} {
+        allow get, list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(folderId) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidLibraryFolder(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidLibraryFolder(incoming(), userId);
+
+        allow delete: if isOwner(userId);
+      }
+
+      match /projects/{projectId} {
+        allow get, list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(projectId) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidCodeProject(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidCodeProject(incoming(), userId);
+
+        allow delete: if isOwner(userId);
+      }
+
+      match /devices/{deviceId} {
+        allow get, list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(deviceId) &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidPairedDevice(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidPairedDevice(incoming(), userId);
+
+        allow delete: if isOwner(userId);
+      }
+
+      match /deviceCommands/{commandId} {
+        allow get, list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(commandId) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidDeviceCommand(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidDeviceCommand(incoming(), userId);
+
+        allow delete: if isOwner(userId);
+      }
+
+      match /pairingCodes/{codeId} {
+        allow get, list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(codeId) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         isValidPairingCode(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidPairingCode(incoming(), userId);
+
+        allow delete: if isOwner(userId);
+      }
+
+      match /transfers/{transferId} {
+        allow get, list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(transferId) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidFileTransfer(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidFileTransfer(incoming(), userId);
+
+        allow delete: if isOwner(userId);
+      }
+
+      match /changelogRead/{docId} {
+        allow get, list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(docId) &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidChangelogRead(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidChangelogRead(incoming(), userId);
+
+        allow delete: if isOwner(userId);
       }
     }
   }

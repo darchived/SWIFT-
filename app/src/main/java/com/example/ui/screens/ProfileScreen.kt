@@ -28,14 +28,17 @@ import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.NewReleases
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.QueryStats
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -63,6 +66,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -81,6 +85,7 @@ fun ProfileScreen(
     viewModel: SwiftMainViewModel,
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val profile by viewModel.swiftProfile.collectAsState()
     val stats by viewModel.accountStats.collectAsState()
@@ -88,6 +93,8 @@ fun ProfileScreen(
     val syncState by viewModel.syncState.collectAsState()
     val localAvatarVersion by viewModel.localAvatarVersion.collectAsState()
     val isDarkTheme by viewModel.isDarkTheme.collectAsState()
+    val voicePrefs by viewModel.voicePreferences.collectAsState()
+    val changelogUnread by viewModel.updateManager.unreadCount.collectAsState()
 
     var showUsernameDialog by remember { mutableStateOf(false) }
     var newUsernameInput by remember { mutableStateOf("") }
@@ -285,6 +292,14 @@ fun ProfileScreen(
             )
             Spacer(modifier = Modifier.height(8.dp))
 
+            // Section 1B: Dedicated User Profile Screen (Display name, email & joined date)
+            ProfileMenuItem(
+                icon = Icons.Default.VerifiedUser,
+                title = "User Profile & Joined Date",
+                subtitle = "View Auth + Firestore display name, verified email & membership date",
+                onClick = { viewModel.navigateTo(ScreenDestination.USER_PROFILE) }
+            )
+
             // Section 2: Profile Customization & Avatar Studio
             ProfileMenuItem(
                 icon = Icons.Default.Edit,
@@ -309,19 +324,27 @@ fun ProfileScreen(
                 }
             )
 
-            // Section 5: Voice Personalization
+            // Section 5: Voice & Language Personalization
             ProfileMenuItem(
                 icon = Icons.Default.RecordVoiceOver,
-                title = "Voice Personalization",
-                subtitle = "Voice model, pitch, speed, volume, accent & ElevenLabs",
+                title = "Voice & Language Studio",
+                subtitle = "${com.example.data.model.SwiftLanguageCatalog.findByCode(voicePrefs.languageCode).label} · ${voicePrefs.voiceName} · ElevenLabs",
                 onClick = { viewModel.navigateTo(ScreenDestination.VOICE_SETTINGS) }
             )
 
-            // Section 6: Connected Accounts
+            // Section 6: Dedicated AI Providers & Validated Model Setup
+            ProfileMenuItem(
+                icon = Icons.Default.Key,
+                title = "AI Providers & API Key Setup",
+                subtitle = "Choose ChatGPT, Gemini, Claude, Groq, OpenCode & encrypted key vault",
+                onClick = { viewModel.navigateTo(ScreenDestination.AI_PROVIDER_SETUP) }
+            )
+
+            // Section 6B: Connected Accounts
             ProfileMenuItem(
                 icon = Icons.Default.Link,
-                title = "Connected Accounts & OAuth",
-                subtitle = "Google, YouTube, Discord, Twitch, Spotify, GitHub, ElevenLabs",
+                title = "Connected Accounts & APIs",
+                subtitle = "Google Firebase identity & ElevenLabs Voice API key",
                 onClick = { viewModel.navigateTo(ScreenDestination.CONNECTED_ACCOUNTS) }
             )
 
@@ -329,7 +352,7 @@ fun ProfileScreen(
             ProfileMenuItem(
                 icon = Icons.Default.Security,
                 title = "Privacy, Security & Account Data",
-                subtitle = "Privacy toggles, password, email change, export JSON & delete account",
+                subtitle = "Privacy toggles, export JSON & delete account",
                 onClick = { viewModel.navigateTo(ScreenDestination.PRIVACY_SECURITY) }
             )
 
@@ -356,6 +379,20 @@ fun ProfileScreen(
             )
 
             ProfileMenuItem(
+                icon = Icons.Default.SystemUpdate,
+                title = "Update Center (v${com.example.BuildConfig.VERSION_NAME})",
+                subtitle = "Check verified GitHub Releases & install updates",
+                onClick = { viewModel.navigateTo(ScreenDestination.UPDATES) }
+            )
+
+            ProfileMenuItem(
+                icon = Icons.Default.NewReleases,
+                title = if (changelogUnread > 0) "Changelog Center · $changelogUnread Unread" else "Changelog Center",
+                subtitle = "Full version timeline, highlights, bug fixes & release timestamps",
+                onClick = { viewModel.navigateTo(ScreenDestination.CHANGELOG) }
+            )
+
+            ProfileMenuItem(
                 icon = if (isDarkTheme) Icons.Default.DarkMode else Icons.Default.LightMode,
                 title = "Appearance",
                 subtitle = if (isDarkTheme) "Dark theme enabled" else "Light theme enabled",
@@ -367,7 +404,7 @@ fun ProfileScreen(
                 title = "Sign Out",
                 subtitle = "Log out cleanly from this device",
                 titleColor = Color(0xFFEF4444),
-                onClick = { viewModel.logout() }
+                onClick = { viewModel.logout(context) }
             )
         }
     }

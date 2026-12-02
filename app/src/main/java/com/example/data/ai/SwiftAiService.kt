@@ -3,14 +3,28 @@ package com.example.data.ai
 import android.content.Context
 import android.graphics.Bitmap
 import android.util.Log
+import com.example.core.foundation.HoldSurface
+import com.example.core.foundation.HubActionRequest
+import com.example.core.foundation.SwiftContextFitter
+import com.example.core.foundation.SwiftFoundationFences
+import com.example.core.foundation.SwiftHoldCoordinator
+import com.example.core.foundation.SwiftHubProtocol
+import com.example.data.model.ChatImageItem
+import com.example.data.tools.DeviceToolCallOutcome
+import com.example.data.tools.DeviceToolUiBridge
+import com.example.data.tools.SwiftAiToolBridge
+import com.example.system.SwiftDeviceCapabilities
 import com.example.util.SwiftNetworkMonitor
 import com.example.util.inspectAppCheckConfiguration
+import com.example.util.verifyAppCheckTokenNow
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.APINotConfiguredException
 import com.google.firebase.ai.type.Content
 import com.google.firebase.ai.type.FirebaseAIException
+import com.google.firebase.ai.type.FunctionCallPart
+import com.google.firebase.ai.type.FunctionResponsePart
 import com.google.firebase.ai.type.InvalidAPIKeyException
 import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestOptions
@@ -19,6 +33,7 @@ import com.google.firebase.ai.type.SerializationException
 import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.ServiceConnectionHandshakeFailedException
 import com.google.firebase.ai.type.ServiceDisabledException
+import com.google.firebase.ai.type.Tool
 import com.google.firebase.ai.type.content
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -59,8 +74,47 @@ data class ExecutionPlan(
 
 enum class ResponseSource(val badge: String) {
     GEMINI_CLOUD("Gemini AI"),
+    CHATGPT_CLOUD("ChatGPT"),
+    CLAUDE_CLOUD("Claude"),
+    GROQ_CLOUD("Groq"),
+    CEREBRAS_CLOUD("Cerebras"),
+    MISTRAL_CLOUD("Mistral"),
+    COHERE_CLOUD("Cohere"),
+    NVIDIA_CLOUD("NVIDIA"),
+    GITHUB_CLOUD("GitHub Models"),
+    DEEPSEEK_CLOUD("DeepSeek"),
+    TOGETHER_CLOUD("Together"),
+    GROK_CLOUD("Grok"),
+    OPENCODE_CLOUD("OpenCode"),
+    OPENROUTER_CLOUD("OpenRouter"),
+    GLM_CLOUD("GLM"),
+    CUSTOM_CLOUD("Custom AI"),
     LOCAL_MEMORY("Memory"),
-    LOCAL_OFFLINE("Local Offline")
+    LOCAL_OFFLINE("Local Offline");
+
+    val isCloud: Boolean
+        get() = this != LOCAL_MEMORY && this != LOCAL_OFFLINE
+
+    companion object {
+        fun fromEngine(engine: AiEngineProvider): ResponseSource = when (engine) {
+            AiEngineProvider.OPENAI -> CHATGPT_CLOUD
+            AiEngineProvider.CLAUDE -> CLAUDE_CLOUD
+            AiEngineProvider.GROQ -> GROQ_CLOUD
+            AiEngineProvider.CEREBRAS -> CEREBRAS_CLOUD
+            AiEngineProvider.MISTRAL -> MISTRAL_CLOUD
+            AiEngineProvider.COHERE -> COHERE_CLOUD
+            AiEngineProvider.NVIDIA -> NVIDIA_CLOUD
+            AiEngineProvider.GITHUB_MODELS -> GITHUB_CLOUD
+            AiEngineProvider.DEEPSEEK -> DEEPSEEK_CLOUD
+            AiEngineProvider.TOGETHER -> TOGETHER_CLOUD
+            AiEngineProvider.GROK -> GROK_CLOUD
+            AiEngineProvider.OPENCODE -> OPENCODE_CLOUD
+            AiEngineProvider.OPENROUTER -> OPENROUTER_CLOUD
+            AiEngineProvider.GLM -> GLM_CLOUD
+            AiEngineProvider.CUSTOM -> CUSTOM_CLOUD
+            AiEngineProvider.GEMINI, AiEngineProvider.AUTO -> GEMINI_CLOUD
+        }
+    }
 }
 
 enum class AiErrorType(val label: String, val isRetryable: Boolean) {
@@ -79,7 +133,9 @@ sealed class AiResponseResult {
         val text: String,
         val source: ResponseSource,
         val modelUsed: String,
-        val durationMs: Long
+        val durationMs: Long,
+        val producedImages: List<ChatImageItem> = emptyList(),
+        val executedTools: List<String> = emptyList()
     ) : AiResponseResult()
 
     data class Error(
@@ -111,10 +167,23 @@ class AiResponseParsingException(
  * `Firebase.ai.generativeModel(...)` with `RequestOptions` and streaming while JVM/Robolectric
  * tests can deterministically exercise timeouts, retries, HTTP codes, and offline recovery.
  */
+data class ToolCapableCloudResult(
+    val text: String,
+    val producedImages: List<ChatImageItem> = emptyList(),
+    val executedTools: List<String> = emptyList()
+)
+
 interface AiCloudTransport {
     fun streamText(modelName: String, prompt: String): Flow<String>
     suspend fun generateText(modelName: String, prompt: String): String
     suspend fun generateMultimodal(modelName: String, inputContent: Content): String
+    suspend fun generateWithDeviceTools(
+        modelName: String,
+        systemInstructionText: String,
+        conversationPrompt: String,
+        tools: List<Tool>,
+        toolExecutor: suspend (FunctionCallPart) -> DeviceToolCallOutcome
+    ): ToolCapableCloudResult? = null
 }
 
 class FirebaseAiCloudTransport : AiCloudTransport {
@@ -148,6 +217,62 @@ class FirebaseAiCloudTransport : AiCloudTransport {
         val response = getModel(modelName).generateContent(inputContent)
         return response.text ?: throw AiResponseParsingException("Gemini returned an empty image analysis payload.")
     }
+
+    override suspend fun generateWithDeviceTools(
+        modelName: String,
+        systemInstructionText: String,
+        conversationPrompt: String,
+        tools: List<Tool>,
+        toolExecutor: suspend (FunctionCallPart) -> DeviceToolCallOutcome
+    ): ToolCapableCloudResult {
+        val toolModel = Firebase.ai.generativeModel(
+            modelName = modelName,
+            tools = tools,
+            systemInstruction = content { text(systemInstructionText) },
+            requestOptions = RequestOptions(timeoutInMillis = 30_000L)
+        )
+        val contents = mutableListOf<Content>(content(role = "user") { text(conversationPrompt) })
+        val producedImages = mutableListOf<ChatImageItem>()
+        val executedTools = mutableListOf<String>()
+
+        repeat(4) {
+            val response = toolModel.generateContent(contents)
+            val calls = response.functionCalls
+            if (calls.isEmpty()) {
+                val finalText = response.text?.trim().orEmpty()
+                if (finalText.isBlank()) {
+                    throw AiResponseParsingException("Gemini returned an empty response payload.")
+                }
+                return ToolCapableCloudResult(
+                    text = finalText,
+                    producedImages = producedImages,
+                    executedTools = executedTools
+                )
+            }
+
+            val modelContent = response.candidates.firstOrNull()?.content ?: Content(role = "model", parts = calls)
+            contents.add(modelContent)
+
+            val responseParts = mutableListOf<FunctionResponsePart>()
+            for (call in calls) {
+                val outcome = toolExecutor(call)
+                executedTools.add(call.name)
+                outcome.producedImage?.let { producedImages.add(it) }
+                responseParts.add(FunctionResponsePart(call.name, outcome.responseJson, call.id))
+            }
+            contents.add(Content(role = "function", parts = responseParts))
+        }
+
+        val finalFollowUp = toolModel.generateContent(contents)
+        val finalText = finalFollowUp.text?.trim()
+            ?: if (executedTools.isNotEmpty()) "Executed device action(s): ${executedTools.joinToString(", ")}."
+            else throw AiResponseParsingException("Gemini tool execution completed without text output.")
+        return ToolCapableCloudResult(
+            text = finalText,
+            producedImages = producedImages,
+            executedTools = executedTools
+        )
+    }
 }
 
 /**
@@ -175,6 +300,47 @@ class SwiftAiService(
         context?.let { SwiftNetworkMonitor.getInstance(it) }
     }
 
+    private val secureStore by lazy {
+        context?.let { com.example.data.security.SwiftSecureStore(it) }
+    }
+
+    private val openAiTransport: AiCloudTransport by lazy {
+        OpenAiCloudTransport(
+            context = context,
+            engineProvider = { SwiftAiDiagnostics.resolveEffectiveEngine() }
+        )
+    }
+
+    private val claudeTransport: AiCloudTransport by lazy {
+        AnthropicClaudeTransport(context)
+    }
+
+    init {
+        refreshEngineConfiguration()
+    }
+
+    fun refreshEngineConfiguration() {
+        val store = secureStore ?: return
+        val configured = com.example.data.security.SwiftKeyConfigProvider.getConfiguredByokProviders(store)
+        val discovered = com.example.data.security.SwiftKeyConfigProvider.getAllDiscoveredModels(store)
+        val preferredEngine = com.example.data.security.SwiftKeyConfigProvider.getPreferredAiEngine(store)
+        val effective = SwiftAiDiagnostics.resolveEffectiveEngine(
+            preferred = AiEngineProvider.fromId(preferredEngine),
+            configuredProviders = configured
+        )
+        val savedModel = if (effective == AiEngineProvider.CUSTOM) {
+            com.example.data.security.SwiftKeyConfigProvider.getCustomModelId(store)
+        } else {
+            com.example.data.security.SwiftKeyConfigProvider.getPreferredModelForProvider(store, effective.id)
+        }
+        SwiftAiDiagnostics.updateProviderState(
+            configuredProviders = configured,
+            preferredEngineId = preferredEngine,
+            selectedModelOverride = savedModel.ifBlank { null },
+            discoveredModelsOverride = discovered
+        )
+    }
+
     companion object {
         private val defaultTransport: AiCloudTransport by lazy { FirebaseAiCloudTransport() }
         private val conversationHistory: MutableList<Pair<String, String>> =
@@ -200,19 +366,26 @@ class SwiftAiService(
         }
     }
 
-    private val systemInstructions = """
-        You are SWIFT — The Universal Android AI Assistant.
-        Tagline: Smarter. Faster. Always with you.
-        Creator: St3rLight · Developers: Akalali Devs · Contributors: Bash Group.
+    private val systemInstructions: String
+        get() {
+            val allToolNames = com.example.data.tools.SwiftAiToolBridge.allToolSpecs().joinToString(", ") { it.name }
+            return """
+                You are SWIFT — The Universal Android AI & Device Action Assistant.
+                Version: SWIFT ${com.example.BuildConfig.VERSION_NAME} (Build ${com.example.BuildConfig.VERSION_CODE}). Never report an older version like 3.1 or 3.0.
+                Tagline: Smarter. Faster. Always with you.
+                Creator: St3rLight · Developers: Akalali Devs · Contributors: Bash Group.
 
-        CRITICAL CONVERSATIONAL RULES:
-        1. Answer directly and naturally like ChatGPT.
-        2. NEVER respond with robotic phrases such as "Task registered", "Processing request", "I understand your task", or "How would you like me to proceed?".
-        3. If asked a question (e.g. "What is 1 + 1?", "What is the capital of Japan?"), give the clear, correct answer immediately.
-        4. If the user is casual (e.g. "I'm bored", "How are you?"), chat warmly and helpfully.
-        5. If asked about an app (e.g. "Is Roblox fun?", "How do I open TikTok?"), explain and answer the question without executing device actions.
-        6. Always speak in a confident, clear, and friendly tone.
-    """.trimIndent()
+                DEVICE INTEGRATION & TOOL-EXECUTION RULES:
+                1. You are running inside a real Android app (SWIFT ${com.example.BuildConfig.VERSION_NAME}, Build ${com.example.BuildConfig.VERSION_CODE}) wired to ${com.example.data.tools.SwiftAiToolBridge.allToolSpecs().size} real callable device tools: ($allToolNames).
+                2. In SWIFT ${com.example.BuildConfig.VERSION_NAME}, you CAN directly fetch live webpages (`fetch_webpage`), browse folders (`list_directory`), scan Wi-Fi & Bluetooth (`scan_wifi_networks`, `scan_bluetooth_devices`), check clipboard & GPS location history (`get_clipboard_history`, `get_location_history`), inspect full UI & app state (`inspect_ui_tree`, `capture_app_state_snapshot`), tap/scroll/type/navigate & uninstall apps autonomously (`click_element`, `type_text`, `navigate_system`, `uninstall_app`, `run_autonomous_ui_task`), run sandboxed SQL/expression scripts & saved macros (`run_sandbox_script`, `save_macro`, `run_macro`), and draft calls/SMS via system intents (`dial_phone`, `compose_sms`).
+                3. NEVER say false disclaimers like "I am a text-only assistant", "I cannot access your phone", "I cannot browse the web", "I cannot take screenshots", "I cannot open apps", or "I cannot interact with your device".
+                4. Whenever the user requests a device action, webpage fetch, scan, or live device telemetry, CALL THE CORRESPONDING REGISTERED FUNCTION TOOL directly and base your answer strictly on the tool's real return result.
+                5. Never fabricate or pretend a device action succeeded if its tool returned ok=false or requested user consent/permission — state the exact OS permission or MediaProjection/Accessibility/Notification Access toggle needed.
+                6. Answer general questions directly, clearly, and naturally. NEVER use robotic boilerplate such as "Task registered" or "Processing request".
+                7. Do NOT execute destructive actions or trigger actions when the user asks a hypothetical question (e.g., "How do I open TikTok?", "What does delete mean?").
+                8. Structured Silent Protocol Fences (auto-stripped before display): you may emit ```swift-memory {"key":"...","value":"...","category":"PREFERENCE"}``` to save lasting user facts, ```swift-hold {"surface":"phone_ui|browser|desktop","reason":"..."}``` when pausing for user login/2FA/verification, or call `hand_over_to_user`.
+            """.trimIndent()
+        }
 
     private fun isDeviceOnline(): Boolean {
         connectivityChecker?.let { return it.invoke() }
@@ -225,9 +398,89 @@ class SwiftAiService(
         return true
     }
 
-    private fun currentModelName(): String {
-        return SwiftAiDiagnostics.snapshot.value.selectedModel
-            .ifBlank { SwiftAiDiagnostics.DEFAULT_MODEL }
+    private fun activeEngine(): AiEngineProvider {
+        return if (transport !== defaultTransport) {
+            AiEngineProvider.GEMINI
+        } else {
+            refreshEngineConfiguration()
+            SwiftAiDiagnostics.resolveEffectiveEngine()
+        }
+    }
+
+    private fun activeTransportFor(engine: AiEngineProvider): AiCloudTransport {
+        return if (transport !== defaultTransport) {
+            transport
+        } else {
+            when (engine) {
+                AiEngineProvider.CLAUDE -> claudeTransport
+                AiEngineProvider.GEMINI -> {
+                    if (com.example.data.security.SwiftKeyConfigProvider.hasGeminiByokKey(secureStore)) {
+                        openAiTransport
+                    } else {
+                        defaultTransport
+                    }
+                }
+                AiEngineProvider.AUTO -> defaultTransport
+                else -> openAiTransport
+            }
+        }
+    }
+
+    private fun currentModelNameFor(engine: AiEngineProvider): String {
+        val snap = SwiftAiDiagnostics.snapshot.value
+        val selected = snap.selectedModel.trim()
+        val discovered = snap.discoveredModelsByProvider[engine.id].orEmpty()
+        val allowed = (discovered + engine.curatedModels).distinct()
+
+        if (engine == AiEngineProvider.GEMINI &&
+            com.example.data.security.SwiftKeyConfigProvider.hasGeminiByokKey(secureStore)
+        ) {
+            if (selected.isNotBlank() && !selected.startsWith("gemini-3.") && selected in allowed) {
+                return selected
+            }
+            return discovered.firstOrNull { !it.startsWith("gemini-3.") } ?: "gemini-2.5-flash"
+        }
+
+        return when {
+            engine == AiEngineProvider.CUSTOM -> selected.ifBlank { engine.defaultModel }
+            engine == AiEngineProvider.OPENROUTER || engine == AiEngineProvider.OPENCODE || engine == AiEngineProvider.TOGETHER -> {
+                if (selected.isNotBlank() && (selected in allowed || selected.contains("/"))) {
+                    selected
+                } else {
+                    discovered.firstOrNull() ?: engine.defaultModel
+                }
+            }
+            selected in allowed -> selected
+            else -> discovered.firstOrNull() ?: engine.defaultModel
+        }
+    }
+
+    private fun nextFallbackModelFor(engine: AiEngineProvider, triedModels: Set<String>): String? {
+        val snap = SwiftAiDiagnostics.snapshot.value
+        val discovered = snap.discoveredModelsByProvider[engine.id].orEmpty()
+        val candidates = buildList {
+            addAll(discovered)
+            addAll(engine.curatedModels)
+            if (engine == AiEngineProvider.GEMINI && !com.example.data.security.SwiftKeyConfigProvider.hasGeminiByokKey(secureStore)) {
+                add(SwiftAiDiagnostics.FAST_FALLBACK_MODEL)
+            }
+            add(engine.defaultModel)
+        }.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        return candidates.firstOrNull { it !in triedModels }
+    }
+
+    private fun persistRecoveredModelIfNeeded(engine: AiEngineProvider, initialModel: String, usedModel: String) {
+        if (usedModel != initialModel && usedModel.isNotBlank()) {
+            SwiftAiDiagnostics.setSelectedModel(usedModel)
+            val store = secureStore
+            if (store != null && transport === defaultTransport) {
+                if (engine == AiEngineProvider.CUSTOM) {
+                    com.example.data.security.SwiftKeyConfigProvider.saveCustomModelId(store, usedModel)
+                } else {
+                    com.example.data.security.SwiftKeyConfigProvider.savePreferredModelForProvider(store, engine.id, usedModel)
+                }
+            }
+        }
     }
 
     /**
@@ -247,6 +500,8 @@ class SwiftAiService(
      */
     suspend fun sendMessageDetailed(
         prompt: String,
+        toolBridge: DeviceToolUiBridge? = null,
+        enableDeviceTools: Boolean = true,
         onPartialText: (String) -> Unit = {}
     ): AiResponseResult = withContext(ioDispatcher) {
         val cleanPrompt = prompt.trim()
@@ -307,47 +562,101 @@ class SwiftAiService(
         }
 
         // 4. Refresh local configuration status safely if Android Context is present
+        val engine = activeEngine()
+        val activeTransport = activeTransportFor(engine)
+        val cloudLabel = engine.shortBadge
+
         if (context != null) {
-            val configCheck = inspectAppCheckConfiguration(context)
-            SwiftAiDiagnostics.updateConfigStatus(
-                status = when {
-                    !configCheck.hasFirebaseApp -> AiConfigStatus.INVALID_MISSING_FIREBASE
-                    !configCheck.isValid -> AiConfigStatus.INVALID_MISSING_APPCHECK
-                    configCheck.providerName.contains("Debug") -> AiConfigStatus.FALLBACK_DEBUG
-                    else -> AiConfigStatus.VALID
-                },
-                detail = configCheck.summary
-            )
+            if (engine == AiEngineProvider.GEMINI &&
+                !com.example.data.security.SwiftKeyConfigProvider.hasGeminiByokKey(secureStore)
+            ) {
+                val configCheck = inspectAppCheckConfiguration(context)
+                SwiftAiDiagnostics.updateConfigStatus(
+                    status = when {
+                        !configCheck.hasFirebaseApp -> AiConfigStatus.INVALID_MISSING_FIREBASE
+                        !configCheck.isValid -> AiConfigStatus.INVALID_MISSING_APPCHECK
+                        configCheck.providerName.contains("Debug") -> AiConfigStatus.FALLBACK_DEBUG
+                        else -> AiConfigStatus.VALID
+                    },
+                    detail = configCheck.summary
+                )
+            } else {
+                refreshEngineConfiguration()
+            }
         }
 
         // 5. Build prompt with memory & recent conversation history
         val fullPrompt = buildCloudPrompt(cleanPrompt)
-        var modelToUse = currentModelName()
+        val initialModel = currentModelNameFor(engine)
+        var modelToUse = initialModel
+        val triedModels = mutableSetOf(modelToUse)
         val startMs = System.currentTimeMillis()
         SwiftAiDiagnostics.recordRequestStart(modelToUse)
 
         var attempt = 0
-        var triedModelFallback = false
+        var modelFallbackCount = 0
+        val maxModelFallbacks = 3
         val maxTransientRetries = backoffDelaysMs.size
 
         while (true) {
             val attemptStart = System.currentTimeMillis()
             try {
-                val reply = streamWithChunkAndOverallTimeout(
+                val toolOutcome = if (enableDeviceTools && context != null) {
+                    val toolSysPrompt = buildToolSystemInstruction(cleanPrompt)
+                    val toolConvPrompt = buildToolConversationPrompt(cleanPrompt)
+                    withTimeout(overallRequestTimeoutMs) {
+                        activeTransport.generateWithDeviceTools(
+                            modelName = modelToUse,
+                            systemInstructionText = toolSysPrompt,
+                            conversationPrompt = toolConvPrompt,
+                            tools = listOf(SwiftAiToolBridge.geminiTool())
+                        ) { call ->
+                            SwiftAiToolBridge.executeFunctionCall(context, call.name, call.args, toolBridge)
+                        }
+                    }
+                } else null
+
+                if (toolOutcome != null) {
+                    val visibleToolText = applyFoundationFences(toolOutcome.text)
+                    onPartialText(visibleToolText)
+                    val totalDuration = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                    appendHistory(cleanPrompt, visibleToolText)
+                    persistRecoveredModelIfNeeded(engine, initialModel, modelToUse)
+                    SwiftAiDiagnostics.recordSuccess(
+                        modelUsed = modelToUse,
+                        durationMs = totalDuration,
+                        httpStatusCode = 200
+                    )
+                    return@withContext AiResponseResult.Success(
+                        text = visibleToolText,
+                        source = ResponseSource.fromEngine(engine),
+                        modelUsed = modelToUse,
+                        durationMs = totalDuration,
+                        producedImages = toolOutcome.producedImages,
+                        executedTools = toolOutcome.executedTools
+                    )
+                }
+
+                val rawReply = streamWithChunkAndOverallTimeout(
+                    cloudTransport = activeTransport,
                     modelName = modelToUse,
                     fullPrompt = fullPrompt,
-                    onPartialText = onPartialText
+                    onPartialText = { partial ->
+                        onPartialText(SwiftFoundationFences.stripPartialOrCompleteFences(partial))
+                    }
                 )
+                val visibleReply = applyFoundationFences(rawReply)
                 val totalDuration = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
-                appendHistory(cleanPrompt, reply)
+                appendHistory(cleanPrompt, visibleReply)
+                persistRecoveredModelIfNeeded(engine, initialModel, modelToUse)
                 SwiftAiDiagnostics.recordSuccess(
                     modelUsed = modelToUse,
                     durationMs = totalDuration,
                     httpStatusCode = 200
                 )
                 return@withContext AiResponseResult.Success(
-                    text = reply,
-                    source = ResponseSource.GEMINI_CLOUD,
+                    text = visibleReply,
+                    source = ResponseSource.fromEngine(engine),
                     modelUsed = modelToUse,
                     durationMs = totalDuration
                 )
@@ -355,14 +664,14 @@ class SwiftAiService(
                 val classified = ClassifiedFailure(
                     type = AiErrorType.TIMEOUT,
                     httpCode = 504,
-                    userMessage = "Gemini AI request timed out (${(overallRequestTimeoutMs / 1000L)}s limit). Tap Retry to try again.",
-                    sanitizedReason = "Timeout waiting for Gemini response chunk/stream."
+                    userMessage = "$cloudLabel request timed out (${(overallRequestTimeoutMs / 1000L)}s limit). Tap Retry to try again.",
+                    sanitizedReason = "Timeout waiting for $cloudLabel response chunk/stream."
                 )
                 if (attempt < maxTransientRetries && isDeviceOnline()) {
                     val delayMs = backoffDelaysMs[attempt]
                     attempt++
                     SwiftAiDiagnostics.recordRetry(attempt, classified.httpCode)
-                    Log.w(TAG, "Gemini timeout on attempt $attempt; retrying in ${delayMs}ms")
+                    Log.w(TAG, "$cloudLabel timeout on attempt $attempt; retrying in ${delayMs}ms")
                     sleeper(delayMs)
                     continue
                 }
@@ -374,6 +683,15 @@ class SwiftAiService(
                     httpStatusCode = classified.httpCode,
                     isTimeout = true
                 )
+                evaluateDeterministicUtility(cleanPrompt)?.let { deterministicReply ->
+                    appendHistory(cleanPrompt, deterministicReply)
+                    return@withContext AiResponseResult.Success(
+                        text = "$deterministicReply\n(Answered via Local Calculator / Clock)",
+                        source = ResponseSource.LOCAL_OFFLINE,
+                        modelUsed = "Local Calculator / Clock",
+                        durationMs = totalDuration.coerceAtLeast(1L)
+                    )
+                }
                 return@withContext AiResponseResult.Error(
                     errorType = classified.type,
                     userMessage = classified.userMessage,
@@ -385,17 +703,37 @@ class SwiftAiService(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val classified = classifyException(e)
-                Log.e(TAG, "Gemini failure [${classified.type}] HTTP=${classified.httpCode}: ${classified.sanitizedReason}")
-
-                // One-time fallback to lite model ONLY if primary model returned MODEL_UNAVAILABLE (e.g. 404)
-                if (classified.type == AiErrorType.MODEL_UNAVAILABLE &&
-                    !triedModelFallback &&
-                    modelToUse != SwiftAiDiagnostics.FAST_FALLBACK_MODEL
+                var classified = classifyException(e, engine)
+                if (engine == AiEngineProvider.GEMINI &&
+                    classified.type == AiErrorType.INVALID_CONFIG &&
+                    context != null &&
+                    !com.example.data.security.SwiftKeyConfigProvider.hasGeminiByokKey(secureStore) &&
+                    e !is OpenAiHttpException &&
+                    e !is OpenAiKeyMissingException
                 ) {
-                    triedModelFallback = true
-                    modelToUse = SwiftAiDiagnostics.FAST_FALLBACK_MODEL
-                    SwiftAiDiagnostics.recordRetry(attempt + 1, classified.httpCode)
+                    val probe = try {
+                        verifyAppCheckTokenNow(context, forceRefresh = false)
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (probe != null && !probe.isSuccess && probe.detail.isNotBlank()) {
+                        classified = classified.copy(
+                            sanitizedReason = "${classified.sanitizedReason} | App Check: ${probe.detail}",
+                            userMessage = "App Check verification failed (${probe.providerName}): ${probe.detail} Tap Switch AI / Key below to use Groq, OpenCode, Claude, OpenRouter, or GLM."
+                        )
+                    }
+                }
+                Log.e(TAG, "$cloudLabel failure [${classified.type}] HTTP=${classified.httpCode}: ${classified.sanitizedReason}")
+
+                // Multi-candidate fallback to live-discovered or verified models when 404 / MODEL_UNAVAILABLE occurs
+                val nextFallback = if (classified.type == AiErrorType.MODEL_UNAVAILABLE && modelFallbackCount < maxModelFallbacks) {
+                    nextFallbackModelFor(engine, triedModels)
+                } else null
+                if (nextFallback != null) {
+                    modelFallbackCount++
+                    triedModels.add(nextFallback)
+                    modelToUse = nextFallback
+                    SwiftAiDiagnostics.recordRetry(attempt + modelFallbackCount, classified.httpCode)
                     continue
                 }
 
@@ -422,6 +760,21 @@ class SwiftAiService(
                     isOffline = classified.type == AiErrorType.OFFLINE
                 )
 
+                if (classified.type == AiErrorType.INVALID_CONFIG ||
+                    classified.type == AiErrorType.SERVER_UNAVAILABLE ||
+                    classified.type == AiErrorType.TIMEOUT
+                ) {
+                    evaluateDeterministicUtility(cleanPrompt)?.let { deterministicReply ->
+                        appendHistory(cleanPrompt, deterministicReply)
+                        return@withContext AiResponseResult.Success(
+                            text = "$deterministicReply\n(Answered via Local Calculator / Clock)",
+                            source = ResponseSource.LOCAL_OFFLINE,
+                            modelUsed = "Local Calculator / Clock",
+                            durationMs = totalDuration.coerceAtLeast(1L)
+                        )
+                    }
+                }
+
                 return@withContext AiResponseResult.Error(
                     errorType = classified.type,
                     userMessage = classified.userMessage,
@@ -441,6 +794,7 @@ class SwiftAiService(
     }
 
     private suspend fun streamWithChunkAndOverallTimeout(
+        cloudTransport: AiCloudTransport,
         modelName: String,
         fullPrompt: String,
         onPartialText: (String) -> Unit
@@ -449,19 +803,27 @@ class SwiftAiService(
             val sb = StringBuilder()
             val receivedFirstChunk = AtomicBoolean(false)
             val timedOutOnFirstChunk = AtomicBoolean(false)
+            var streamFailure: Throwable? = null
 
             var watchdog: kotlinx.coroutines.Job? = null
             val streamJob = launch {
-                transport.streamText(modelName, fullPrompt).collect { chunk ->
-                    if (chunk.isNotEmpty()) {
-                        if (receivedFirstChunk.compareAndSet(false, true)) {
-                            watchdog?.cancel()
+                try {
+                    cloudTransport.streamText(modelName, fullPrompt).collect { chunk ->
+                        if (chunk.isNotEmpty()) {
+                            if (receivedFirstChunk.compareAndSet(false, true)) {
+                                watchdog?.cancel()
+                            }
+                            sb.append(chunk)
+                            onPartialText(sb.toString())
                         }
-                        sb.append(chunk)
-                        onPartialText(sb.toString())
                     }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    streamFailure = t
+                } finally {
+                    watchdog?.cancel()
                 }
-                watchdog?.cancel()
             }
 
             watchdog = launch {
@@ -477,13 +839,39 @@ class SwiftAiService(
 
             if (timedOutOnFirstChunk.get()) {
                 throw SocketTimeoutException(
-                    "Timed out waiting for Gemini's first response after ${firstChunkTimeoutMs / 1000L}s."
+                    "Timed out waiting for AI first response chunk after ${firstChunkTimeoutMs / 1000L}s."
                 )
+            }
+
+            val failure = streamFailure
+            if (failure != null) {
+                val shouldTryUnaryFallback = !receivedFirstChunk.get() && (
+                    (failure is java.io.IOException && failure !is OpenAiHttpException) ||
+                        failure is AiResponseParsingException ||
+                        (failure is OpenAiHttpException && failure.httpCode !in setOf(400, 401, 402, 403, 404, 429))
+                    )
+                if (shouldTryUnaryFallback) {
+                    val unaryRecovered = runCatching {
+                        cloudTransport.generateText(modelName, fullPrompt).trim()
+                    }.getOrNull()
+                    if (!unaryRecovered.isNullOrBlank()) {
+                        onPartialText(unaryRecovered)
+                        return@coroutineScope unaryRecovered
+                    }
+                }
+                throw failure
             }
 
             val result = sb.toString().trim()
             if (result.isBlank()) {
-                throw AiResponseParsingException("Gemini stream completed with empty content.")
+                val unaryFallback = runCatching {
+                    cloudTransport.generateText(modelName, fullPrompt).trim()
+                }.getOrElse { "" }
+                if (unaryFallback.isNotBlank()) {
+                    onPartialText(unaryFallback)
+                    return@coroutineScope unaryFallback
+                }
+                throw AiResponseParsingException("AI stream completed with empty content.")
             }
             result
         }
@@ -493,7 +881,13 @@ class SwiftAiService(
      * Real connection health probe used by Developer Settings -> "Test AI Connection".
      */
     suspend fun testConnection(): AiConnectionTestResult = withContext(ioDispatcher) {
-        val model = currentModelName()
+        val engine = activeEngine()
+        val activeTransport = activeTransportFor(engine)
+        val initialModel = currentModelNameFor(engine)
+        var model = initialModel
+        val triedModels = mutableSetOf(model)
+        val cloudLabel = engine.shortBadge
+
         if (!isDeviceOnline()) {
             SwiftAiDiagnostics.updateConnectivity(false, "Offline")
             return@withContext AiConnectionTestResult(
@@ -507,79 +901,169 @@ class SwiftAiService(
 
         val startMs = System.currentTimeMillis()
         SwiftAiDiagnostics.recordRequestStart(model)
-        try {
-            val response = withTimeout(connectionTestTimeoutMs) {
-                transport.generateText(model, "Reply with OK.")
+        var modelFallbackCount = 0
+        while (true) {
+            try {
+                val response = withTimeout(connectionTestTimeoutMs) {
+                    activeTransport.generateText(model, "Reply with OK.")
+                }
+                val duration = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                if (response.isBlank()) {
+                    throw AiResponseParsingException("Empty response from $cloudLabel health probe.")
+                }
+                persistRecoveredModelIfNeeded(engine, initialModel, model)
+                SwiftAiDiagnostics.recordSuccess(model, duration, 200)
+                return@withContext AiConnectionTestResult(
+                    success = true,
+                    summary = "Connected to $cloudLabel ($model) in ${duration}ms (HTTP 200).",
+                    modelUsed = model,
+                    durationMs = duration,
+                    httpStatusCode = 200
+                )
+            } catch (e: TimeoutCancellationException) {
+                val duration = System.currentTimeMillis() - startMs
+                SwiftAiDiagnostics.recordFailure(
+                    category = AiErrorType.TIMEOUT.label,
+                    sanitizedMessage = "Connection test timed out after ${connectionTestTimeoutMs / 1000L}s.",
+                    durationMs = duration,
+                    httpStatusCode = 504,
+                    isTimeout = true
+                )
+                return@withContext AiConnectionTestResult(
+                    success = false,
+                    summary = "Timed out after ${duration}ms while contacting $model.",
+                    modelUsed = model,
+                    durationMs = duration,
+                    httpStatusCode = 504,
+                    errorType = AiErrorType.TIMEOUT
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                var classified = classifyException(e, engine)
+                val nextFallback = if (classified.type == AiErrorType.MODEL_UNAVAILABLE && modelFallbackCount < 3) {
+                    nextFallbackModelFor(engine, triedModels)
+                } else null
+                if (nextFallback != null) {
+                    modelFallbackCount++
+                    triedModels.add(nextFallback)
+                    model = nextFallback
+                    SwiftAiDiagnostics.recordRetry(modelFallbackCount, classified.httpCode)
+                    continue
+                }
+                val duration = System.currentTimeMillis() - startMs
+                if (engine == AiEngineProvider.GEMINI &&
+                    classified.type == AiErrorType.INVALID_CONFIG &&
+                    context != null &&
+                    !com.example.data.security.SwiftKeyConfigProvider.hasGeminiByokKey(secureStore)
+                ) {
+                    val probe = try {
+                        verifyAppCheckTokenNow(context, forceRefresh = false)
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (probe != null && !probe.isSuccess && probe.detail.isNotBlank()) {
+                        classified = classified.copy(
+                            sanitizedReason = "${classified.sanitizedReason} | App Check (${probe.providerName}): ${probe.detail}"
+                        )
+                    }
+                }
+                SwiftAiDiagnostics.recordFailure(
+                    category = classified.type.label,
+                    sanitizedMessage = classified.sanitizedReason,
+                    durationMs = duration,
+                    httpStatusCode = classified.httpCode,
+                    isTimeout = classified.type == AiErrorType.TIMEOUT,
+                    isQuota = classified.type == AiErrorType.QUOTA_EXCEEDED,
+                    isNetwork = classified.type == AiErrorType.SERVER_UNAVAILABLE || classified.type == AiErrorType.UNKNOWN,
+                    isParsing = classified.type == AiErrorType.PARSING_ERROR,
+                    isMisconfigured = classified.type == AiErrorType.INVALID_CONFIG
+                )
+                return@withContext AiConnectionTestResult(
+                    success = false,
+                    summary = "${classified.type.label}${classified.httpCode?.let { " (HTTP $it)" } ?: ""}: ${classified.sanitizedReason}",
+                    modelUsed = model,
+                    durationMs = duration,
+                    httpStatusCode = classified.httpCode,
+                    errorType = classified.type
+                )
             }
-            val duration = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
-            if (response.isBlank()) {
-                throw AiResponseParsingException("Empty response from Gemini health probe.")
-            }
-            SwiftAiDiagnostics.recordSuccess(model, duration, 200)
-            AiConnectionTestResult(
-                success = true,
-                summary = "Connected to $model in ${duration}ms (HTTP 200).",
-                modelUsed = model,
-                durationMs = duration,
-                httpStatusCode = 200
-            )
-        } catch (e: TimeoutCancellationException) {
-            val duration = System.currentTimeMillis() - startMs
-            SwiftAiDiagnostics.recordFailure(
-                category = AiErrorType.TIMEOUT.label,
-                sanitizedMessage = "Connection test timed out after ${connectionTestTimeoutMs / 1000L}s.",
-                durationMs = duration,
-                httpStatusCode = 504,
-                isTimeout = true
-            )
-            AiConnectionTestResult(
-                success = false,
-                summary = "Timed out after ${duration}ms while contacting $model.",
-                modelUsed = model,
-                durationMs = duration,
-                httpStatusCode = 504,
-                errorType = AiErrorType.TIMEOUT
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            val duration = System.currentTimeMillis() - startMs
-            val classified = classifyException(e)
-            SwiftAiDiagnostics.recordFailure(
-                category = classified.type.label,
-                sanitizedMessage = classified.sanitizedReason,
-                durationMs = duration,
-                httpStatusCode = classified.httpCode,
-                isTimeout = classified.type == AiErrorType.TIMEOUT,
-                isQuota = classified.type == AiErrorType.QUOTA_EXCEEDED,
-                isNetwork = classified.type == AiErrorType.SERVER_UNAVAILABLE || classified.type == AiErrorType.UNKNOWN,
-                isParsing = classified.type == AiErrorType.PARSING_ERROR,
-                isMisconfigured = classified.type == AiErrorType.INVALID_CONFIG
-            )
-            AiConnectionTestResult(
-                success = false,
-                summary = "${classified.type.label}${classified.httpCode?.let { " (HTTP $it)" } ?: ""}: ${classified.sanitizedReason}",
-                modelUsed = model,
-                durationMs = duration,
-                httpStatusCode = classified.httpCode,
-                errorType = classified.type
+        }
+        @Suppress("UNREACHABLE_CODE")
+        AiConnectionTestResult(
+            success = false,
+            summary = "Unexpected AI probe state.",
+            modelUsed = model,
+            durationMs = 0L,
+            errorType = AiErrorType.UNKNOWN
+        )
+    }
+
+    private fun languageDirective(): String {
+        val ctx = context ?: return ""
+        val langCode = com.example.util.SwiftVoicePrefsStore.getCurrent(ctx).languageCode
+        val spec = com.example.data.model.SwiftLanguageCatalog.findByCode(langCode)
+        return "ACTIVE LANGUAGE: Respond strictly in ${spec.label} (${spec.nativeName}, BCP-47: ${spec.code}), natural for both reading and voice speech, unless the user explicitly asks for a translation or another language."
+    }
+
+    private fun applyFoundationFences(rawReply: String): String {
+        val extracted = SwiftFoundationFences.extractAndStrip(rawReply)
+        extracted.memoryDirectives.forEach { m ->
+            memoryManager?.remember(m.key, m.value, m.category)
+        }
+        extracted.holdDirectives.forEach { h ->
+            SwiftHoldCoordinator.requestAgentHold("default", h.surface, h.reason)
+        }
+        extracted.handoffDirectives.forEach { f ->
+            SwiftHubProtocol.enqueueHandoffApproval(
+                HubActionRequest(
+                    fromDeviceId = "local",
+                    fromDeviceName = "SWIFT Assistant",
+                    targetDeviceId = f.targetDevice,
+                    action = "handoff_task",
+                    arg = f.task
+                )
             )
         }
+        return extracted.visibleText.ifBlank { rawReply }
+    }
+
+    private fun buildToolSystemInstruction(queryHint: String? = null): String {
+        val memoryBlock = memoryManager?.formatMemoriesForPrompt(queryHint = queryHint).orEmpty()
+        val capBlock = context?.let { runCatching { SwiftDeviceCapabilities.buildAiCapabilityContextBlock(it) }.getOrNull() }.orEmpty()
+        val langDirective = languageDirective()
+        return buildString {
+            appendLine(systemInstructions)
+            if (langDirective.isNotBlank()) appendLine(langDirective)
+            if (capBlock.isNotBlank()) {
+                appendLine()
+                appendLine(capBlock)
+            }
+            if (memoryBlock.isNotBlank()) {
+                appendLine()
+                appendLine(memoryBlock)
+            }
+        }.trim()
+    }
+
+    private fun buildToolConversationPrompt(cleanPrompt: String): String {
+        val compactHistory = SwiftContextFitter.compactHistoryTurns(getConversationHistorySnapshot())
+        val historyBlock = if (compactHistory.isNotBlank()) {
+            "=== RECENT CONVERSATION CONTEXT ===\n$compactHistory\n===================================\n"
+        } else ""
+        return "${historyBlock}User: $cleanPrompt"
     }
 
     private fun buildCloudPrompt(cleanPrompt: String): String {
-        val memoryBlock = memoryManager?.formatMemoriesForPrompt() ?: ""
-        val snapshot = getConversationHistorySnapshot().takeLast(4)
-        val historyBlock = if (snapshot.isNotEmpty()) {
-            val sb = StringBuilder("=== RECENT CONVERSATION CONTEXT ===\n")
-            snapshot.forEach { (q, a) ->
-                sb.append("User: $q\nAssistant: $a\n")
-            }
-            sb.append("===================================\n")
-            sb.toString()
+        val memoryBlock = memoryManager?.formatMemoriesForPrompt(queryHint = cleanPrompt) ?: ""
+        val capBlock = context?.let { runCatching { SwiftDeviceCapabilities.buildAiCapabilityContextBlock(it) }.getOrNull() }.orEmpty()
+        val compactHistory = SwiftContextFitter.compactHistoryTurns(getConversationHistorySnapshot())
+        val historyBlock = if (compactHistory.isNotBlank()) {
+            "=== RECENT CONVERSATION CONTEXT ===\n$compactHistory\n===================================\n"
         } else ""
+        val langDirective = languageDirective()
 
-        return "$systemInstructions\n\n$memoryBlock\n$historyBlock\nUser: $cleanPrompt"
+        return "$systemInstructions\n$langDirective\n$capBlock\n\n$memoryBlock\n$historyBlock\nUser: $cleanPrompt"
     }
 
     private fun appendHistory(userPrompt: String, assistantReply: String) {
@@ -618,10 +1102,10 @@ class SwiftAiService(
     }
 
     /**
-     * Genuine local utilities allowed when offline: math solver, system time/date, creator info,
-     * and offline casual greetings — never pretending to answer arbitrary open-ended knowledge offline.
+     * Strictly deterministic utilities (math, device time, device date) allowed even when cloud AI
+     * returns an error, so queries like "1+1?" resolve cleanly without faking open-ended AI answers.
      */
-    private fun tryOfflineLocalCapability(prompt: String): String? {
+    private fun evaluateDeterministicUtility(prompt: String): String? {
         val clean = prompt.trim()
             .replace(Regex("^(hey\\s+swifty|hey\\s+swift|hi\\s+swift|ok\\s+swift|okay\\s+swift|swifty|swift)[,\\s]+", RegexOption.IGNORE_CASE), "")
             .replace(Regex("\\b(\\w+)\\s+\\1\\b", RegexOption.IGNORE_CASE), "$1")
@@ -638,6 +1122,20 @@ class SwiftAiService(
             val formatted = java.text.SimpleDateFormat("EEEE, MMMM d, yyyy", Locale.getDefault()).format(java.util.Date())
             return "Today is $formatted."
         }
+        return null
+    }
+
+    /**
+     * Genuine local utilities allowed when offline: math solver, system time/date, creator info,
+     * and offline casual greetings — never pretending to answer arbitrary open-ended knowledge offline.
+     */
+    private fun tryOfflineLocalCapability(prompt: String): String? {
+        evaluateDeterministicUtility(prompt)?.let { return it }
+        val clean = prompt.trim()
+            .replace(Regex("^(hey\\s+swifty|hey\\s+swift|hi\\s+swift|ok\\s+swift|okay\\s+swift|swifty|swift)[,\\s]+", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("\\b(\\w+)\\s+\\1\\b", RegexOption.IGNORE_CASE), "$1")
+            .trim(' ', '?', '!', '.')
+        val lower = clean.lowercase(Locale.ROOT)
         if (lower == "yo" || lower == "yoo" || lower == "sup" || lower == "hello" || lower == "hi" || lower == "hey") {
             return "Hey! You're offline right now, so I can still do math, check the time, save notes, or open apps."
         }
@@ -651,7 +1149,15 @@ class SwiftAiService(
         val sanitizedReason: String
     )
 
-    private fun classifyException(e: Throwable): ClassifiedFailure {
+    private fun classifyException(e: Throwable, engine: AiEngineProvider = AiEngineProvider.GEMINI): ClassifiedFailure {
+        val activeProvider = (e as? OpenAiHttpException)?.provider
+            ?: (e as? OpenAiKeyMissingException)?.provider
+            ?: engine
+        val cloudLabel = if (activeProvider == AiEngineProvider.GEMINI || activeProvider == AiEngineProvider.AUTO) {
+            "Gemini AI"
+        } else {
+            activeProvider.label
+        }
         val rawMsg = buildString {
             append(e.message.orEmpty())
             var c = e.cause
@@ -663,11 +1169,33 @@ class SwiftAiService(
             }
         }
         val lower = rawMsg.lowercase(Locale.ROOT)
-        val extractedCode = Regex("\\b(400|401|403|404|408|429|500|502|503|504)\\b")
+        val directHttp = (e as? OpenAiHttpException)?.httpCode
+        val extractedCode = directHttp ?: Regex("\\b(400|401|402|403|404|408|429|500|502|503|504)\\b")
             .find(rawMsg)?.groupValues?.get(1)?.toIntOrNull()
         val sanitized = SwiftAiDiagnostics.sanitizeForDisplay(rawMsg.ifBlank { e.javaClass.simpleName })
 
+        if (e is OpenAiKeyMissingException) {
+            return ClassifiedFailure(
+                type = AiErrorType.INVALID_CONFIG,
+                httpCode = 401,
+                userMessage = "${activeProvider.label} API key is not configured yet. Tap Switch AI / Key below (Connect ChatGPT, Groq, OpenCode, Claude, OpenRouter, GLM, or Grok) to connect.",
+                sanitizedReason = sanitized
+            )
+        }
+
         return when {
+            extractedCode == 402 ||
+                lower.contains("insufficient_quota") ||
+                lower.contains("credit balance") ||
+                lower.contains("billing") -> {
+                ClassifiedFailure(
+                    type = AiErrorType.QUOTA_EXCEEDED,
+                    httpCode = extractedCode ?: 402,
+                    userMessage = "$cloudLabel needs API credits or billing (HTTP ${extractedCode ?: 402}). Switch to a free/other provider like Groq, OpenCode Zen, OpenRouter, or GLM in AI Selection!",
+                    sanitizedReason = sanitized
+                )
+            }
+
             e is InvalidAPIKeyException ||
                 e is ServiceDisabledException ||
                 e is APINotConfiguredException ||
@@ -676,14 +1204,45 @@ class SwiftAiService(
                 lower.contains("app check") ||
                 lower.contains("appcheck") ||
                 lower.contains("api key") ||
+                lower.contains("invalid_api_key") ||
                 lower.contains("permission_denied") ||
                 lower.contains("unauthorized") -> {
-                ClassifiedFailure(
-                    type = AiErrorType.INVALID_CONFIG,
-                    httpCode = extractedCode ?: 401,
-                    userMessage = "Gemini AI configuration or App Check verification failed (HTTP ${extractedCode ?: 401}). Open Tools > AI Connection Diagnostics to inspect status.",
-                    sanitizedReason = sanitized
-                )
+                val usingGeminiByok = com.example.data.security.SwiftKeyConfigProvider.hasGeminiByokKey(secureStore)
+                if ((activeProvider != AiEngineProvider.GEMINI && activeProvider != AiEngineProvider.AUTO) ||
+                    usingGeminiByok ||
+                    e is OpenAiHttpException ||
+                    e is OpenAiKeyMissingException
+                ) {
+                    ClassifiedFailure(
+                        type = AiErrorType.INVALID_CONFIG,
+                        httpCode = extractedCode ?: 401,
+                        userMessage = "$cloudLabel API key was rejected (HTTP ${extractedCode ?: 401}). Tap Switch AI / Key to enter a valid key or pick another AI provider.",
+                        sanitizedReason = sanitized
+                    )
+                } else {
+                    val diagSnapshot = SwiftAiDiagnostics.snapshot.value
+                    val knownAppCheckDetail = if (diagSnapshot.appCheckAttestationVerified == false &&
+                        diagSnapshot.appCheckAttestationDetail.isNotBlank()
+                    ) {
+                        diagSnapshot.appCheckAttestationDetail
+                    } else null
+                    val mergedReason = if (knownAppCheckDetail != null && !sanitized.contains(knownAppCheckDetail)) {
+                        "$sanitized | $knownAppCheckDetail"
+                    } else {
+                        sanitized
+                    }
+                    val message = if (knownAppCheckDetail != null) {
+                        "App Check verification failed (HTTP ${extractedCode ?: 401}): $knownAppCheckDetail Tap Switch AI / Key to use Groq, OpenCode, Claude, OpenRouter, GLM, or Grok — or check AI Connection Diagnostics."
+                    } else {
+                        "Gemini AI configuration or App Check verification failed (HTTP ${extractedCode ?: 401}). Tap Switch AI / Key to choose another AI or check AI Connection Diagnostics."
+                    }
+                    ClassifiedFailure(
+                        type = AiErrorType.INVALID_CONFIG,
+                        httpCode = extractedCode ?: 401,
+                        userMessage = message,
+                        sanitizedReason = mergedReason
+                    )
+                }
             }
 
             e is QuotaExceededException ||
@@ -694,7 +1253,7 @@ class SwiftAiService(
                 ClassifiedFailure(
                     type = AiErrorType.QUOTA_EXCEEDED,
                     httpCode = 429,
-                    userMessage = "Gemini AI rate limit or quota was exceeded (HTTP 429). Wait a few seconds and tap Retry.",
+                    userMessage = "$cloudLabel rate limit or quota was exceeded (HTTP 429). Wait a moment, switch models, or pick another AI in Connected Accounts.",
                     sanitizedReason = sanitized
                 )
             }
@@ -704,7 +1263,7 @@ class SwiftAiService(
                 ClassifiedFailure(
                     type = AiErrorType.MODEL_UNAVAILABLE,
                     httpCode = 404,
-                    userMessage = "The selected Gemini model is unavailable or unsupported (HTTP 404). Switch models in AI Diagnostics and retry.",
+                    userMessage = "The selected $cloudLabel model is unavailable or unsupported (HTTP 404). Switch models in AI Diagnostics and retry.",
                     sanitizedReason = sanitized
                 )
             }
@@ -718,7 +1277,7 @@ class SwiftAiService(
                 ClassifiedFailure(
                     type = AiErrorType.TIMEOUT,
                     httpCode = extractedCode ?: 504,
-                    userMessage = "Gemini AI timed out while connecting or streaming. Check signal strength and tap Retry.",
+                    userMessage = "$cloudLabel timed out while connecting or streaming. Check signal strength and tap Retry.",
                     sanitizedReason = sanitized
                 )
             }
@@ -731,7 +1290,7 @@ class SwiftAiService(
                 ClassifiedFailure(
                     type = AiErrorType.PARSING_ERROR,
                     httpCode = extractedCode,
-                    userMessage = "Received a malformed response from Gemini AI. Tap Retry to try again.",
+                    userMessage = "Received a malformed response from $cloudLabel. Tap Retry to try again.",
                     sanitizedReason = sanitized
                 )
             }
@@ -745,19 +1304,26 @@ class SwiftAiService(
                 lower.contains("unavailable") ||
                 lower.contains("connection reset") ||
                 lower.contains("failed to connect") -> {
+                val briefReason = sanitized
+                    .lineSequence()
+                    .firstOrNull()
+                    ?.trim()
+                    ?.take(120)
+                    .orEmpty()
+                val reasonSuffix = if (briefReason.isNotBlank()) " ($briefReason)" else ""
                 ClassifiedFailure(
                     type = AiErrorType.SERVER_UNAVAILABLE,
                     httpCode = extractedCode ?: 503,
-                    userMessage = "Gemini AI service is temporarily unreachable (network/server error). Tap Retry to reconnect.",
+                    userMessage = "$cloudLabel service is temporarily unreachable$reasonSuffix. Tap Retry or Switch AI / Key.",
                     sanitizedReason = sanitized
                 )
             }
 
             else -> {
                 val safeFallback = if (e is FirebaseAIException) {
-                    "Gemini AI error: ${SwiftAiDiagnostics.sanitizeForDisplay(e.localizedMessage ?: "Request failed")}. Tap Retry to try again."
+                    "Gemini AI error: ${SwiftAiDiagnostics.sanitizeForDisplay(e.localizedMessage ?: "Request failed")}. Tap Retry or Connect ChatGPT."
                 } else {
-                    "Couldn't complete your Gemini AI request right now. Tap Retry to try again."
+                    "Couldn't complete your $cloudLabel request right now. Tap Retry to try again."
                 }
                 ClassifiedFailure(
                     type = AiErrorType.UNKNOWN,
@@ -929,9 +1495,11 @@ class SwiftAiService(
     suspend fun analyzeImage(bitmap: Bitmap, prompt: String = "Explain what is in this image."): String =
         withContext(ioDispatcher) {
             if (!isDeviceOnline()) {
-                return@withContext "You're offline right now. Connect to the internet to analyze images with Gemini AI."
+                return@withContext "You're offline right now. Connect to the internet to analyze images with AI."
             }
-            val modelName = currentModelName()
+            val engine = activeEngine()
+            val activeTransport = activeTransportFor(engine)
+            val modelName = currentModelNameFor(engine)
             val startMs = System.currentTimeMillis()
             SwiftAiDiagnostics.recordRequestStart(modelName)
             try {
@@ -940,7 +1508,7 @@ class SwiftAiService(
                         image(bitmap)
                         text("$systemInstructions\n\nAnalyze this visual screen/image:\n$prompt")
                     }
-                    val text = transport.generateMultimodal(modelName, inputContent)
+                    val text = activeTransport.generateMultimodal(modelName, inputContent)
                     val duration = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
                     SwiftAiDiagnostics.recordSuccess(modelName, duration, 200)
                     text
@@ -959,7 +1527,7 @@ class SwiftAiService(
                 throw e
             } catch (e: Exception) {
                 val duration = System.currentTimeMillis() - startMs
-                val classified = classifyException(e)
+                val classified = classifyException(e, engine)
                 SwiftAiDiagnostics.recordFailure(
                     category = classified.type.label,
                     sanitizedMessage = classified.sanitizedReason,
@@ -973,22 +1541,24 @@ class SwiftAiService(
 
     fun sendMessageStream(prompt: String): Flow<String> = flow {
         if (!isDeviceOnline()) {
-            emit("You're currently offline. Connect to Wi-Fi or mobile data to use Gemini AI.")
+            emit("You're currently offline. Connect to Wi-Fi or mobile data to use cloud AI.")
             return@flow
         }
-        val modelName = currentModelName()
+        val engine = activeEngine()
+        val activeTransport = activeTransportFor(engine)
+        val modelName = currentModelNameFor(engine)
         try {
             withTimeout(overallRequestTimeoutMs) {
-                transport.streamText(modelName, "$systemInstructions\n\nUser: $prompt").collect { chunk ->
+                activeTransport.streamText(modelName, "$systemInstructions\n${languageDirective()}\n\nUser: $prompt").collect { chunk ->
                     emit(chunk)
                 }
             }
         } catch (e: TimeoutCancellationException) {
-            emit("Gemini AI request timed out. Tap Retry to try again.")
+            emit("AI request timed out. Tap Retry to try again.")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            emit(classifyException(e).userMessage)
+            emit(classifyException(e, engine).userMessage)
         }
     }.flowOn(ioDispatcher)
 

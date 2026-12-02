@@ -82,7 +82,7 @@ data class SwiftConnectedAccount(
     val scopes: List<String> = emptyList(),
     val syncStatus: String = "Not synced",
     val lastSyncedAt: Long? = null,
-    val supportsOAuthInSupabase: Boolean = false,
+    val supportsOAuth: Boolean = false,
     val oauthProviderKey: String? = null
 )
 

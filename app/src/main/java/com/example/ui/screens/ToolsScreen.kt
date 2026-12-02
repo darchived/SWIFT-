@@ -9,6 +9,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -57,14 +58,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import com.example.BuildConfig
 import com.example.ui.SwiftMainViewModel
 import com.example.ui.theme.animPopIn
 import com.example.ui.theme.btnBounce
+import com.example.util.getAppCheckModeOverride
+import com.example.util.getCustomRecaptchaSiteKey
+import com.example.util.isIntentDebugTokenInjected
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -76,6 +86,27 @@ fun ToolsScreen(
     val isVoiceTesting by viewModel.isVoiceTesting.collectAsState()
     var backgroundSandboxActive by remember { mutableStateOf(true) }
     var keymapperTestStatus by remember { mutableStateOf("Press Vol Up + Vol Down together to simulate trigger") }
+    var pendingMicTestAction by remember { mutableStateOf<String?>(null) }
+
+    val toolsMicPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val action = pendingMicTestAction
+        pendingMicTestAction = null
+        if (granted) {
+            when (action) {
+                "wake" -> {
+                    viewModel.micManager.startWakeWordListening("ManualTest") { _, w ->
+                        viewModel.showNotification("Wake word: $w")
+                    }
+                    viewModel.showNotification("Listening for wake word 'Swift'...")
+                }
+                "test" -> viewModel.startVoiceTest()
+            }
+        } else {
+            viewModel.showNotification("Microphone permission is required to use voice tools.")
+        }
+    }
 
     val macroPhrases = listOf(
         "\"Swift, open notes and write who are you\"" to "Opens note app & saves creator details",
@@ -222,7 +253,7 @@ fun ToolsScreen(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                "Gemini AI & App Check telemetry (no keys or prompts shown)",
+                                "Single-active BYOK & Gemini AI telemetry (no keys or prompts shown)",
                                 style = MaterialTheme.typography.bodySmall,
                                 fontSize = 11.sp,
                                 color = Color.Gray
@@ -275,9 +306,40 @@ fun ToolsScreen(
                             .padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
+                        val activeEngine = com.example.data.ai.SwiftAiDiagnostics.resolveEffectiveEngine()
+                        val usingByok = activeEngine != com.example.data.ai.AiEngineProvider.GEMINI ||
+                            activeEngine.id in aiDiag.configuredProviders
+                        val attestationColor = when {
+                            usingByok -> Color(0xFF22C55E)
+                            aiDiag.appCheckAttestationVerified == true -> Color(0xFF22C55E)
+                            aiDiag.appCheckAttestationVerified == false -> Color(0xFFEF4444)
+                            else -> Color(0xFFF59E0B)
+                        }
+                        val attestationLabel = when {
+                            usingByok -> "Not Needed (${activeEngine.shortBadge} Active)"
+                            aiDiag.appCheckAttestationVerified == true -> "Verified (${aiDiag.appCheckProvider})"
+                            aiDiag.appCheckAttestationVerified == false -> "Failed (${aiDiag.appCheckProvider})"
+                            else -> "Checking (${aiDiag.appCheckProvider})"
+                        }
+                        AiDiagMetricRow(
+                            "Active AI Engine:",
+                            "${activeEngine.label} (${activeEngine.billingTier.badge})",
+                            Color(0xFF38BDF8)
+                        )
+                        val connectedSummary = if (aiDiag.configuredProviders.isEmpty()) {
+                            "None (Using Firebase Gemini)"
+                        } else {
+                            "${aiDiag.configuredProviders.size} (${aiDiag.configuredProviders.joinToString(", ")})"
+                        }
+                        AiDiagMetricRow(
+                            "Connected API Keys:",
+                            connectedSummary,
+                            if (aiDiag.configuredProviders.isNotEmpty()) Color(0xFF22C55E) else Color(0xFFF59E0B)
+                        )
                         AiDiagMetricRow("AI Connection Status:", aiDiag.connectionStatus.label)
                         AiDiagMetricRow("Selected Model:", aiDiag.selectedModel, Color(0xFF38BDF8))
                         AiDiagMetricRow("API Config Status:", "${aiDiag.apiConfigStatus.label} (${aiDiag.apiConfigDetail})")
+                        AiDiagMetricRow("App Check Attestation:", attestationLabel, attestationColor)
                         AiDiagMetricRow("Last Successful Request:", formattedLastSuccess)
                         AiDiagMetricRow("Last Request Duration:", formattedDuration)
                         AiDiagMetricRow("Request Timeout Count:", "${aiDiag.timeoutCount}", if (aiDiag.timeoutCount > 0) Color(0xFFF59E0B) else Color.White)
@@ -291,6 +353,15 @@ fun ToolsScreen(
                             if (aiDiag.isOnline) "Online (${aiDiag.networkType})" else "Offline",
                             if (aiDiag.isOnline) Color(0xFF22C55E) else Color(0xFFF59E0B)
                         )
+                        if (!usingByok && aiDiag.appCheckAttestationVerified == false && aiDiag.appCheckAttestationDetail.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                "App Check Detail: ${aiDiag.appCheckAttestationDetail}",
+                                fontSize = 10.sp,
+                                color = Color(0xFFFBBF24),
+                                lineHeight = 14.sp
+                            )
+                        }
                         if (!aiDiag.lastErrorMessage.isNullOrBlank()) {
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
@@ -304,16 +375,68 @@ fun ToolsScreen(
 
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    // Model selector chips
+                    // Single-Active Engine Switcher (Auto / Gemini / Groq / OpenRouter / Cerebras / Mistral / Cohere / ...)
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        com.example.data.ai.SwiftAiDiagnostics.SUPPORTED_MODELS.forEach { modelId ->
+                        val allEngines = listOf(com.example.data.ai.AiEngineProvider.AUTO) +
+                            com.example.data.ai.AiEngineProvider.selectableProviders
+                        allEngines.forEach { engine ->
+                            val selected = aiDiag.preferredEngine == engine
+                            val isKeyReady = engine == com.example.data.ai.AiEngineProvider.AUTO ||
+                                engine == com.example.data.ai.AiEngineProvider.GEMINI ||
+                                engine.id in aiDiag.configuredProviders
+                            OutlinedButton(
+                                onClick = {
+                                    if (!isKeyReady) {
+                                        viewModel.showNotification("${engine.shortBadge} needs an API key — opening AI Provider Setup")
+                                        viewModel.navigateTo(com.example.ui.ScreenDestination.AI_PROVIDER_SETUP)
+                                    } else {
+                                        viewModel.setPreferredAiEngine(engine.id)
+                                    }
+                                },
+                                modifier = Modifier.testTag("engine_chip_${engine.id}"),
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = if (selected) Color(0xFF0284C7).copy(alpha = 0.24f) else Color.Transparent
+                                )
+                            ) {
+                                Text(
+                                    text = if (selected) "✓ ${engine.shortBadge}" else engine.shortBadge,
+                                    fontSize = 10.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (isKeyReady) Color.White else Color(0xFFFBBF24)
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    // Dynamic Model selector row for active engine (includes live discovered models)
+                    val activeEngineForModels = com.example.data.ai.SwiftAiDiagnostics.resolveEffectiveEngine(
+                        preferred = aiDiag.preferredEngine,
+                        configuredProviders = aiDiag.configuredProviders
+                    )
+                    val engineModels = aiDiag.modelsFor(activeEngineForModels, aiDiag.selectedModel)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        engineModels.forEach { modelId ->
                             val selected = aiDiag.selectedModel == modelId
                             OutlinedButton(
-                                onClick = { viewModel.setSelectedAiModel(modelId) },
-                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    val switched = viewModel.selectSingleAiProviderAndModel(activeEngineForModels, modelId)
+                                    if (!switched) {
+                                        viewModel.navigateTo(com.example.ui.ScreenDestination.AI_PROVIDER_SETUP)
+                                    }
+                                },
                                 shape = RoundedCornerShape(10.dp),
                                 colors = ButtonDefaults.outlinedButtonColors(
                                     containerColor = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else Color.Transparent
@@ -330,6 +453,23 @@ fun ToolsScreen(
 
                     Spacer(modifier = Modifier.height(8.dp))
 
+                    OutlinedButton(
+                        onClick = { viewModel.navigateTo(com.example.ui.ScreenDestination.AI_PROVIDER_SETUP) },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(42.dp)
+                            .testTag("open_connected_accounts_ai_button")
+                    ) {
+                        Text(
+                            "Choose AI & Enter API Key (16 Providers · Free & Paid)",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
                     Button(
                         onClick = { viewModel.runAiConnectionTest() },
                         enabled = !isTestingAi,
@@ -340,12 +480,12 @@ fun ToolsScreen(
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(44.dp)
+                            .height(48.dp)
                             .testTag("test_ai_connection_button")
                             .btnBounce()
                     ) {
                         Text(
-                            if (isTestingAi) "Testing Gemini Connection..." else "Test AI Connection",
+                            if (isTestingAi) "Testing AI Connection..." else "Test AI Connection",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -359,6 +499,278 @@ fun ToolsScreen(
                             color = Color(0xFFCBD5E1),
                             lineHeight = 15.sp
                         )
+                    }
+
+                    // Expandable Developer App Check Setup & Physical Device Debug Token helper
+                    val usingByokInTools = activeEngineForModels != com.example.data.ai.AiEngineProvider.GEMINI ||
+                        activeEngineForModels.id in aiDiag.configuredProviders
+                    val attestationNeedsAttention = !usingByokInTools && (
+                        aiDiag.appCheckAttestationVerified == false ||
+                            aiDiag.lastHttpStatusCode == 401 ||
+                            aiDiag.lastHttpStatusCode == 403
+                        )
+                    var showAppCheckSetup by remember(attestationNeedsAttention) {
+                        mutableStateOf(attestationNeedsAttention)
+                    }
+                    val clipboardManager = LocalClipboardManager.current
+                    val localDebugUuid = remember(aiDiag.appCheckProvider, aiDiag.appCheckAttestationVerified) {
+                        viewModel.getLocalDeviceDebugUuid()
+                    }
+                    var customDebugTokenInput by remember { mutableStateOf("") }
+                    var customSiteKeyInput by remember { mutableStateOf(getCustomRecaptchaSiteKey(context)) }
+                    var selectedMode by remember { mutableStateOf(getAppCheckModeOverride(context)) }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = { showAppCheckSetup = !showAppCheckSetup },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp)
+                            .testTag("toggle_app_check_setup_button")
+                    ) {
+                        Text(
+                            if (showAppCheckSetup) "Hide App Check Device Setup" else "App Check Device Setup (Dev)",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+
+                    if (showAppCheckSetup) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xFF0B1220))
+                                .border(1.dp, Color(0xFF1E3A8A), RoundedCornerShape(12.dp))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                "Firebase App Check — Physical Device Setup",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF93C5FD)
+                            )
+                            Text(
+                                "Sideloaded debug APKs on phones do not receive the emulator debug token intent. Register this phone's Debug UUID in Firebase Console -> App Check -> Apps -> SWIFT -> Manage debug tokens, or switch provider.",
+                                fontSize = 10.sp,
+                                color = Color(0xFFCBD5E1),
+                                lineHeight = 14.sp
+                            )
+                            Text(
+                                "Package: ${BuildConfig.APPLICATION_ID}\nFirebase App ID: 1:207530468302:android:da15a1eef423333015019f",
+                                fontSize = 10.sp,
+                                color = Color(0xFF94A3B8),
+                                fontFamily = FontFamily.Monospace
+                            )
+
+                            if (BuildConfig.DEBUG && !isIntentDebugTokenInjected() && !localDebugUuid.isNullOrBlank()) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Color(0xFF0F172A))
+                                        .padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        "This Device's Debug Token UUID:",
+                                        fontSize = 10.sp,
+                                        color = Color(0xFF94A3B8)
+                                    )
+                                    Text(
+                                        localDebugUuid,
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFF38BDF8)
+                                    )
+                                    OutlinedButton(
+                                        onClick = {
+                                            clipboardManager.setText(AnnotatedString(localDebugUuid))
+                                            viewModel.showNotification("Debug UUID copied. Add it in Firebase Console -> App Check -> Manage debug tokens.")
+                                        },
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(42.dp)
+                                            .testTag("copy_debug_uuid_button")
+                                    ) {
+                                        Text("Copy Device Debug UUID", fontSize = 11.sp)
+                                    }
+                                }
+                            }
+
+                            OutlinedTextField(
+                                value = customDebugTokenInput,
+                                onValueChange = { customDebugTokenInput = it },
+                                label = { Text("Registered Debug Token UUID (Optional)", fontSize = 11.sp) },
+                                singleLine = true,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = Color.White,
+                                    unfocusedTextColor = Color.White
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("custom_debug_token_input")
+                            )
+
+                            Button(
+                                onClick = { viewModel.applyDebugTokenAndTest(customDebugTokenInput) },
+                                enabled = !isTestingAi && customDebugTokenInput.isNotBlank(),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(44.dp)
+                                    .testTag("apply_debug_token_button")
+                            ) {
+                                Text("Apply Debug Token & Retest", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        selectedMode = "debug"
+                                        viewModel.switchAppCheckProviderAndTest("debug", customSiteKeyInput)
+                                    },
+                                    enabled = !isTestingAi,
+                                    modifier = Modifier.weight(1f).height(42.dp),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = if (selectedMode != "recaptcha") Color(0xFF1D4ED8).copy(alpha = 0.25f) else Color.Transparent
+                                    )
+                                ) {
+                                    Text("Use Debug Provider", fontSize = 10.sp)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        selectedMode = "recaptcha"
+                                        viewModel.switchAppCheckProviderAndTest("recaptcha", customSiteKeyInput)
+                                    },
+                                    enabled = !isTestingAi,
+                                    modifier = Modifier.weight(1f).height(42.dp),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = if (selectedMode == "recaptcha") Color(0xFF1D4ED8).copy(alpha = 0.25f) else Color.Transparent
+                                    )
+                                ) {
+                                    Text("Use reCAPTCHA", fontSize = 10.sp)
+                                }
+                            }
+
+                            OutlinedTextField(
+                                value = customSiteKeyInput,
+                                onValueChange = { customSiteKeyInput = it },
+                                label = { Text("Custom Android reCAPTCHA Site Key (Optional)", fontSize = 11.sp) },
+                                singleLine = true,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = Color.White,
+                                    unfocusedTextColor = Color.White
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("custom_recaptcha_site_key_input")
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // Real-Time Developer Auth & Firebase Diagnostics Card
+            val authDiag by viewModel.authDiagnostics.collectAsState()
+            val sbHealth by viewModel.backendHealth.collectAsState()
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(MaterialTheme.colorScheme.surface)
+                    .border(1.dp, Color(0xFF263238), RoundedCornerShape(20.dp))
+                    .padding(18.dp)
+                    .animPopIn()
+            ) {
+                Column {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "Auth & Firebase Diagnostics",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                "Firebase Auth, Firestore & App Check telemetry (tokens redacted)",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontSize = 11.sp,
+                                color = Color.Gray
+                            )
+                        }
+                        val sbBadgeColor = when (sbHealth) {
+                            is com.example.data.auth.BackendHealthState.Ready -> Color(0xFF22C55E)
+                            is com.example.data.auth.BackendHealthState.Checking -> Color(0xFF38BDF8)
+                            is com.example.data.auth.BackendHealthState.Unreachable -> Color(0xFFF59E0B)
+                            is com.example.data.auth.BackendHealthState.Misconfigured -> Color(0xFFEF4444)
+                        }
+                        val sbLabel = when (sbHealth) {
+                            is com.example.data.auth.BackendHealthState.Ready -> "Connected"
+                            is com.example.data.auth.BackendHealthState.Checking -> "Checking"
+                            is com.example.data.auth.BackendHealthState.Unreachable -> "Unreachable"
+                            is com.example.data.auth.BackendHealthState.Misconfigured -> "Misconfigured"
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(sbBadgeColor.copy(alpha = 0.2f))
+                                .border(1.dp, sbBadgeColor, RoundedCornerShape(8.dp))
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text(sbLabel, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = sbBadgeColor)
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFF0F1115))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        AiDiagMetricRow("Firebase Project:", authDiag.firebaseProjectId.ifBlank { "Unset" }, Color(0xFF38BDF8))
+                        AiDiagMetricRow("Firestore DB:", authDiag.firestoreDatabaseId.ifBlank { "Unset" })
+                        AiDiagMetricRow("App Check:", authDiag.appCheckSummary.ifBlank { "Unchecked" })
+                        AiDiagMetricRow("Google Web Client:", if (authDiag.googleWebClientConfigured) "Configured" else "Missing")
+                        AiDiagMetricRow("Last Auth Stage:", authDiag.lastStage?.label ?: "None")
+                        if (!authDiag.lastErrorSummary.isNullOrBlank()) {
+                            Text(
+                                "Last Error (${authDiag.lastErrorCategory ?: "Auth"}): ${authDiag.lastErrorSummary}",
+                                fontSize = 10.sp,
+                                color = Color(0xFFFCA5A5),
+                                lineHeight = 14.sp
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    OutlinedButton(
+                        onClick = { viewModel.retryBackendInitialization() },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(42.dp)
+                    ) {
+                        Text("Check Firebase Health", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -470,8 +882,18 @@ fun ToolsScreen(
                     ) {
                         OutlinedButton(
                             onClick = {
-                                viewModel.micManager.startWakeWordListening("ManualTest") { u, w ->
-                                    viewModel.showNotification("Wake word: $w")
+                                val hasAudio = androidx.core.content.ContextCompat.checkSelfPermission(
+                                    context,
+                                    android.Manifest.permission.RECORD_AUDIO
+                                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                                if (!hasAudio) {
+                                    pendingMicTestAction = "wake"
+                                    toolsMicPermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
+                                } else {
+                                    viewModel.micManager.startWakeWordListening("ManualTest") { _, w ->
+                                        viewModel.showNotification("Wake word: $w")
+                                    }
+                                    viewModel.showNotification("Listening for wake word 'Swift'...")
                                 }
                             },
                             modifier = Modifier.weight(1f)
@@ -605,7 +1027,18 @@ fun ToolsScreen(
                         }
 
                         OutlinedButton(
-                            onClick = { viewModel.startVoiceTest() },
+                            onClick = {
+                                val hasAudio = androidx.core.content.ContextCompat.checkSelfPermission(
+                                    context,
+                                    android.Manifest.permission.RECORD_AUDIO
+                                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                                if (!hasAudio) {
+                                    pendingMicTestAction = "test"
+                                    toolsMicPermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
+                                } else {
+                                    viewModel.startVoiceTest()
+                                }
+                            },
                             enabled = !isVoiceTesting,
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.weight(1f).height(44.dp).btnBounce()

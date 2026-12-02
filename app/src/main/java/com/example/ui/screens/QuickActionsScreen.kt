@@ -134,8 +134,11 @@ fun QuickActionsScreen(
         QuickActionDef("System Home", Icons.Default.Home, "Simulate Home button navigation") {
             viewModel.performSystemHome()
         },
-        QuickActionDef("All Files Setup", Icons.Default.Folder, "Open phone All Files Access settings") {
-            viewModel.openAllFilesSettings(context)
+        QuickActionDef("All Files Access", Icons.Default.Folder, "Grant or manage full device file access") {
+            viewModel.openAllFilesAccessSettings(context)
+        },
+        QuickActionDef("Browse Files & Downloads", Icons.Default.Folder, "Open device Downloads & file browser cleanly") {
+            viewModel.openFilesViewer(context)
         },
         QuickActionDef("Turn off Swift", Icons.Default.PowerSettingsNew, "Disable mic, wake word & overlay") {
             viewModel.setSwiftPowerEnabled(context, false)

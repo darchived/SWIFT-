@@ -64,6 +64,23 @@ data class QuickActionItem(
     @ServerTimestamp val createdAt: Timestamp? = null
 )
 
+@IgnoreExtraProperties
+data class ChatImageItem(
+    val id: String = java.util.UUID.randomUUID().toString(),
+    val title: String = "",
+    val remoteUrl: String? = null,
+    val thumbnailUrl: String? = null,
+    val localUri: String? = null,
+    val localCachePath: String? = null,
+    val sourceName: String = "",
+    val isGenerated: Boolean = false,
+    val pageUrl: String? = null,
+    val author: String? = null,
+    val license: String? = null,
+    val origin: String = "",
+    val editedFromId: String? = null
+)
+
 data class ChatMessage(
     val id: String = java.util.UUID.randomUUID().toString(),
     val sender: String = "user", // "user" or "swift"
@@ -77,7 +94,12 @@ data class ChatMessage(
     val isError: Boolean = false,
     val isLocalFallback: Boolean = false,
     val sourceLabel: String? = null,
-    val retryPrompt: String? = null
+    val retryPrompt: String? = null,
+    val images: List<ChatImageItem> = emptyList(),
+    val editedAt: Long? = null,
+    val feedback: String? = null, // "up" | "down" | null
+    val sourcesJson: String? = null,
+    val codeProjectId: String? = null
 )
 
 data class ChatThread(
@@ -86,6 +108,20 @@ data class ChatThread(
     val messages: List<ChatMessage> = emptyList(),
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
-    val source: String = "app"
+    val source: String = "app",
+    val parentThreadId: String? = null,
+    val branchAnchorMessageId: String? = null,
+    val archived: Boolean = false,
+    val pinned: Boolean = false
+)
+
+@IgnoreExtraProperties
+data class VoiceQueryItem(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val queryText: String = "",
+    val source: String = "voice",
+    val responsePreview: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null
 )
 

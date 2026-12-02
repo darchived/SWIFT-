@@ -2,31 +2,88 @@
   "entities": {
     "UserProfile": {
       "title": "UserProfile",
-      "description": "User profile, configuration and usage metrics",
+      "description": "User profile, avatar customization, privacy, voice preferences, and usage metrics",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
         "name": { "type": "string" },
+        "displayName": { "type": "string" },
         "username": { "type": "string" },
         "email": { "type": "string" },
+        "emailVerified": { "type": "boolean" },
         "bio": { "type": "string" },
+        "avatarType": { "type": "string" },
+        "builtinAvatarId": { "type": "string" },
+        "avatarUrl": { "type": "string" },
+        "avatarDataBase64": { "type": "string" },
         "avatarColor": { "type": "string" },
+        "avatarBgHex": { "type": "string" },
+        "avatarAccentHex": { "type": "string" },
+        "avatarDecoration": { "type": "string" },
+        "profileTheme": { "type": "string" },
         "theme": { "type": "string" },
+        "reducedMotion": { "type": "boolean" },
         "aiModel": { "type": "string" },
+        "voiceProvider": { "type": "string" },
+        "voiceId": { "type": "string" },
+        "voiceName": { "type": "string" },
+        "voiceGender": { "type": "string" },
+        "voiceStyle": { "type": "string" },
         "voiceSpeed": { "type": "number" },
         "voicePitch": { "type": "number" },
+        "voiceVolume": { "type": "number" },
+        "voiceLanguage": { "type": "string" },
+        "voiceAccent": { "type": "string" },
+        "elevenLabsVoiceId": { "type": "string" },
+        "privacyProfileVisibility": { "type": "string" },
+        "privacyShowStats": { "type": "boolean" },
+        "privacyShowBio": { "type": "boolean" },
+        "privacyChatHistoryCloudSync": { "type": "boolean" },
+        "privacySaveMemory": { "type": "boolean" },
+        "privacyAllowDiagnostics": { "type": "boolean" },
         "secretQuestion": { "type": "string" },
         "secretAnswer": { "type": "string" },
         "loginVerification": { "type": "boolean" },
         "backgroundSandbox": { "type": "boolean" },
         "commandsCount": { "type": "integer" },
+        "conversationCount": { "type": "integer" },
+        "messageCount": { "type": "integer" },
+        "activityCount": { "type": "integer" },
         "daysActive": { "type": "integer" },
-        "hoursSaved": { "type": "integer" },
+        "hoursSaved": { "type": "number" },
         "dailyCommands": { "type": "integer" },
+        "lastUsernameChangeAt": { "type": "string", "format": "date-time" },
+        "statsResetAt": { "type": "string", "format": "date-time" },
+        "floatingConfigJson": { "type": "string" },
+        "floatingIconBase64": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["userId", "name", "email", "createdAt", "updatedAt"]
+      "required": ["userId", "email", "createdAt", "updatedAt"]
+    },
+    "VoiceQueryRecord": {
+      "title": "VoiceQueryRecord",
+      "description": "Voice command query logged in Firestore for interaction history",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "queryText": { "type": "string" },
+        "source": { "type": "string" },
+        "responsePreview": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "queryText", "source", "createdAt"]
+    },
+    "UsernameClaim": {
+      "title": "UsernameClaim",
+      "description": "Atomic unique normalized username registry without exposing PII",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "username": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "username", "createdAt"]
     },
     "UserNote": {
       "title": "UserNote",
@@ -74,12 +131,237 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "title", "actionType", "createdAt"]
+    },
+    "ChatConversation": {
+      "title": "ChatConversation",
+      "description": "Synced assistant conversation thread (with branch/archive/pin support) owned by user",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "source": { "type": "string" },
+        "isDeleted": { "type": "boolean" },
+        "parentThreadId": { "type": "string" },
+        "branchAnchorMessageId": { "type": "string" },
+        "archived": { "type": "boolean" },
+        "pinned": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "source", "isDeleted", "createdAt", "updatedAt"]
+    },
+    "ChatMessageRecord": {
+      "title": "ChatMessageRecord",
+      "description": "Individual chat message synced inside a user conversation",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "threadId": { "type": "string" },
+        "sender": { "type": "string" },
+        "text": { "type": "string" },
+        "sourceLabel": { "type": "string" },
+        "isError": { "type": "boolean" },
+        "isLocalFallback": { "type": "boolean" },
+        "attachedFileName": { "type": "string" },
+        "feedback": { "type": "string" },
+        "imagesJson": { "type": "string" },
+        "sourcesJson": { "type": "string" },
+        "editedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "threadId", "sender", "text", "createdAt"]
+    },
+    "UserMemory": {
+      "title": "UserMemory",
+      "description": "Long-term personal preference or project memory owned by user",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "memoryKey": { "type": "string" },
+        "memoryValue": { "type": "string" },
+        "category": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "memoryKey", "memoryValue", "category", "createdAt", "updatedAt"]
+    },
+    "ConnectedAccountRecord": {
+      "title": "ConnectedAccountRecord",
+      "description": "Non-secret integration connection status synced across user devices",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "provider": { "type": "string" },
+        "accountName": { "type": "string" },
+        "accountEmail": { "type": "string" },
+        "status": { "type": "string" },
+        "scopes": { "type": "array", "items": { "type": "string" } },
+        "syncStatus": { "type": "string" },
+        "lastSyncedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "provider", "status", "updatedAt"]
+    },
+    "LibraryItemRecord": {
+      "title": "LibraryItemRecord",
+      "description": "Centralized SWIFT Library file, image, video, or document metadata record",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "fileName": { "type": "string" },
+        "mimeType": { "type": "string" },
+        "mediaCategory": { "type": "string" },
+        "origin": { "type": "string" },
+        "folderId": { "type": "string" },
+        "isFavorite": { "type": "boolean" },
+        "sizeBytes": { "type": "integer" },
+        "checksumSha256": { "type": "string" },
+        "remoteUrl": { "type": "string" },
+        "sourcePageUrl": { "type": "string" },
+        "sourceWebsite": { "type": "string" },
+        "author": { "type": "string" },
+        "licenseInfo": { "type": "string" },
+        "syncState": { "type": "string" },
+        "deviceId": { "type": "string" },
+        "lastOpenedAt": { "type": "integer" },
+        "openCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "mediaCategory", "origin", "syncState", "createdAt", "updatedAt"]
+    },
+    "LibraryFolderRecord": {
+      "title": "LibraryFolderRecord",
+      "description": "User folder organizing SWIFT Library files",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "accentHex": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "createdAt", "updatedAt"]
+    },
+    "CodeProjectRecord": {
+      "title": "CodeProjectRecord",
+      "description": "SWIFT Coding Studio multi-file project or saved custom prompt template",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "language": { "type": "string" },
+        "description": { "type": "string" },
+        "filesJson": { "type": "string" },
+        "isFavorite": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "language", "filesJson", "createdAt", "updatedAt"]
+    },
+    "PairedDeviceRecord": {
+      "title": "PairedDeviceRecord",
+      "description": "Authenticated phone or Windows PC paired under SWIFT Connect",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "deviceName": { "type": "string" },
+        "aliasName": { "type": "string" },
+        "platform": { "type": "string" },
+        "osVersion": { "type": "string" },
+        "transportMode": { "type": "string" },
+        "lanEndpoint": { "type": "string" },
+        "appVersion": { "type": "string" },
+        "batteryPercent": { "type": "integer" },
+        "capabilitiesCsv": { "type": "string" },
+        "permissionsSummary": { "type": "string" },
+        "isOnline": { "type": "boolean" },
+        "isRevoked": { "type": "boolean" },
+        "lastSignalPayload": { "type": "string" },
+        "lastCommandPayload": { "type": "string" },
+        "registeredAt": { "type": "string", "format": "date-time" },
+        "lastSeenAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "deviceName", "platform", "transportMode", "updatedAt"]
+    },
+    "DeviceCommandRecord": {
+      "title": "DeviceCommandRecord",
+      "description": "Authenticated bidirectional remote command & execution result relayed between user devices",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "targetDeviceId": { "type": "string" },
+        "targetDeviceName": { "type": "string" },
+        "sourceDeviceId": { "type": "string" },
+        "sourceDeviceName": { "type": "string" },
+        "action": { "type": "string" },
+        "arg": { "type": "string" },
+        "status": { "type": "string" },
+        "resultMessage": { "type": "string" },
+        "resultPayloadJson": { "type": "string" },
+        "expiresAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "targetDeviceId", "sourceDeviceId", "action", "status", "createdAt", "updatedAt"]
+    },
+    "PairingCodeRecord": {
+      "title": "PairingCodeRecord",
+      "description": "Short-lived single-use SWIFT Connect pairing session",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "code": { "type": "string" },
+        "initiatorDeviceId": { "type": "string" },
+        "initiatorName": { "type": "string" },
+        "lanHint": { "type": "string" },
+        "consumed": { "type": "boolean" },
+        "expiresAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "code", "initiatorDeviceId", "consumed", "expiresAtMs", "createdAt"]
+    },
+    "FileTransferRecord": {
+      "title": "FileTransferRecord",
+      "description": "Cross-device SWIFT Transfer metadata and integrity status",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "fileName": { "type": "string" },
+        "sourceDevice": { "type": "string" },
+        "targetDevice": { "type": "string" },
+        "sizeBytes": { "type": "integer" },
+        "bytesTransferred": { "type": "integer" },
+        "checksumSha256": { "type": "string" },
+        "status": { "type": "string" },
+        "errorMessage": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "fileName", "sourceDevice", "targetDevice", "status", "createdAt", "updatedAt"]
+    },
+    "ChangelogReadRecord": {
+      "title": "ChangelogReadRecord",
+      "description": "Synced changelog version read state across devices",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "readVersions": { "type": "array", "items": { "type": "string" } },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "readVersions", "updatedAt"]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": "UserProfile",
-      "description": "User settings, preferences and metrics"
+      "description": "User profile, customization, privacy, voice settings and metrics"
+    },
+    "/usernames/{usernameLower}": {
+      "schema": "UsernameClaim",
+      "description": "Unique normalized username claim registry"
     },
     "/users/{userId}/notes/{noteId}": {
       "schema": "UserNote",
@@ -89,9 +371,61 @@
       "schema": "ActivityLog",
       "description": "Audit and operational activity logs"
     },
+    "/users/{userId}/voiceQueries/{queryId}": {
+      "schema": "VoiceQueryRecord",
+      "description": "Voice assistant query history owned by user"
+    },
     "/users/{userId}/quickActions/{actionId}": {
       "schema": "QuickAction",
       "description": "Customizable shortcuts and actions"
+    },
+    "/users/{userId}/conversations/{threadId}": {
+      "schema": "ChatConversation",
+      "description": "Assistant conversation threads owned by user"
+    },
+    "/users/{userId}/messages/{messageId}": {
+      "schema": "ChatMessageRecord",
+      "description": "Assistant and user messages owned by user"
+    },
+    "/users/{userId}/memories/{memoryId}": {
+      "schema": "UserMemory",
+      "description": "Long-term memory facts owned by user"
+    },
+    "/users/{userId}/connections/{providerId}": {
+      "schema": "ConnectedAccountRecord",
+      "description": "Connected provider statuses owned by user (no secrets)"
+    },
+    "/users/{userId}/libraryItems/{itemId}": {
+      "schema": "LibraryItemRecord",
+      "description": "Centralized Library file/media metadata owned by user"
+    },
+    "/users/{userId}/folders/{folderId}": {
+      "schema": "LibraryFolderRecord",
+      "description": "Library folder hierarchy owned by user"
+    },
+    "/users/{userId}/projects/{projectId}": {
+      "schema": "CodeProjectRecord",
+      "description": "Coding Studio multi-file projects owned by user"
+    },
+    "/users/{userId}/devices/{deviceId}": {
+      "schema": "PairedDeviceRecord",
+      "description": "Paired Android and Windows PC devices owned by user"
+    },
+    "/users/{userId}/deviceCommands/{commandId}": {
+      "schema": "DeviceCommandRecord",
+      "description": "Authenticated bidirectional remote command & execution result queue"
+    },
+    "/users/{userId}/pairingCodes/{codeId}": {
+      "schema": "PairingCodeRecord",
+      "description": "Expiring single-use cross-device pairing sessions"
+    },
+    "/users/{userId}/transfers/{transferId}": {
+      "schema": "FileTransferRecord",
+      "description": "Cross-device file transfer progress and SHA-256 verification status"
+    },
+    "/users/{userId}/changelogRead/{docId}": {
+      "schema": "ChangelogReadRecord",
+      "description": "Cross-device Changelog read status"
     }
   }
 }
