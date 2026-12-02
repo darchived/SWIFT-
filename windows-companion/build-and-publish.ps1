@@ -15,6 +15,10 @@ if (Test-Path $publishDir) {
 $scFlag = if ($SelfContained) { "true" } else { "false" }
 
 dotnet restore "$PSScriptRoot\SwiftCompanion.csproj"
+if ($LASTEXITCODE -ne 0) {
+    throw "dotnet restore failed with exit code $LASTEXITCODE"
+}
+
 dotnet publish "$PSScriptRoot\SwiftCompanion.csproj" `
     -c $Configuration `
     -r win-x64 `
@@ -22,8 +26,16 @@ dotnet publish "$PSScriptRoot\SwiftCompanion.csproj" `
     -p:PublishSingleFile=true `
     -p:IncludeNativeLibrariesForSelfExtract=true `
     -o $publishDir
+if ($LASTEXITCODE -ne 0) {
+    throw "dotnet publish failed with exit code $LASTEXITCODE"
+}
 
-Write-Host "Published binary ready at: $publishDir\SwiftCompanion.exe"
+$exePath = Join-Path $publishDir "SwiftCompanion.exe"
+if (-not (Test-Path $exePath)) {
+    throw "Expected Windows executable not found at: $exePath"
+}
+
+Write-Host "Published binary ready at: $exePath"
 
 $iscc = Get-Command "ISCC.exe" -ErrorAction SilentlyContinue
 if ($null -ne $iscc) {

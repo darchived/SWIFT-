@@ -125,7 +125,7 @@ namespace SwiftCompanion.Services
                     ["osVersion"] = new { stringValue = Truncate($"Windows {Environment.OSVersion.Version}", 80) },
                     ["transportMode"] = new { stringValue = revoked ? "OFFLINE" : (string.IsNullOrWhiteSpace(localLanIp) || localLanIp == "127.0.0.1" ? "FIRESTORE_RELAYED" : "LAN_DIRECT") },
                     ["lanEndpoint"] = new { stringValue = $"{localLanIp}:{lanPort}" },
-                    ["appVersion"] = new { stringValue = "3.3.0" },
+                    ["appVersion"] = new { stringValue = "3.4.0" },
                     ["capabilitiesCsv"] = new { stringValue = "remote_control,file_transfer,screen_preview,multi_phone,offline_assistant,wallpaper" },
                     ["permissionsSummary"] = new { stringValue = permsSummary },
                     ["isOnline"] = new { booleanValue = !revoked },

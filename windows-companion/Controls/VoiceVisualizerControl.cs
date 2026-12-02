@@ -106,9 +106,9 @@ namespace SwiftCompanion.Controls
             {
                 GradientStops = new GradientStopCollection
                 {
-                    new GradientStop(Color.FromArgb(95, primary.R, primary.G, primary.B), 0.0),
-                    new GradientStop(Color.FromArgb(24, secondary.R, secondary.G, secondary.B), 0.55),
-                    new GradientStop(Color.FromArgb(0, primary.R, primary.G, primary.B), 1.0)
+                    new GradientStop(System.Windows.Media.Color.FromArgb(95, primary.R, primary.G, primary.B), 0.0),
+                    new GradientStop(System.Windows.Media.Color.FromArgb(24, secondary.R, secondary.G, secondary.B), 0.55),
+                    new GradientStop(System.Windows.Media.Color.FromArgb(0, primary.R, primary.G, primary.B), 1.0)
                 }
             };
             dc.DrawEllipse(glowBrush, null, center, maxRadius * 1.08 * pulse, maxRadius * 1.08 * pulse);
@@ -127,7 +127,7 @@ namespace SwiftCompanion.Controls
                 AssistantVisualState.Processing => maxRadius * 0.09,
                 _ => maxRadius * 0.035
             };
-            var barPen = new Pen(new SolidColorBrush(Color.FromArgb(200, secondary.R, secondary.G, secondary.B)), CompactMode ? 1.6 : 2.1)
+            var barPen = new System.Windows.Media.Pen(new SolidColorBrush(System.Windows.Media.Color.FromArgb(200, secondary.R, secondary.G, secondary.B)), CompactMode ? 1.6 : 2.1)
             {
                 StartLineCap = PenLineCap.Round,
                 EndLineCap = PenLineCap.Round
@@ -149,12 +149,12 @@ namespace SwiftCompanion.Controls
             {
                 GradientStops = new GradientStopCollection
                 {
-                    new GradientStop(Color.FromArgb(225, secondary.R, secondary.G, secondary.B), 0.0),
-                    new GradientStop(Color.FromArgb(145, primary.R, primary.G, primary.B), 0.65),
-                    new GradientStop(Color.FromArgb(30, primary.R, primary.G, primary.B), 1.0)
+                    new GradientStop(System.Windows.Media.Color.FromArgb(225, secondary.R, secondary.G, secondary.B), 0.0),
+                    new GradientStop(System.Windows.Media.Color.FromArgb(145, primary.R, primary.G, primary.B), 0.65),
+                    new GradientStop(System.Windows.Media.Color.FromArgb(30, primary.R, primary.G, primary.B), 1.0)
                 }
             };
-            dc.DrawEllipse(coreFill, new Pen(new SolidColorBrush(Color.FromArgb(220, secondary.R, secondary.G, secondary.B)), 1.4), center, coreRadius, coreRadius);
+            dc.DrawEllipse(coreFill, new System.Windows.Media.Pen(new SolidColorBrush(System.Windows.Media.Color.FromArgb(220, secondary.R, secondary.G, secondary.B)), 1.4), center, coreRadius, coreRadius);
 
             if (!CompactMode)
             {
@@ -163,27 +163,27 @@ namespace SwiftCompanion.Controls
                 var ft = new FormattedText(
                     label,
                     CultureInfo.InvariantCulture,
-                    FlowDirection.LeftToRight,
-                    new Typeface(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.Bold, FontStretches.Normal),
+                    System.Windows.FlowDirection.LeftToRight,
+                    new Typeface(new System.Windows.Media.FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.Bold, FontStretches.Normal),
                     Math.Max(9.5, maxRadius * 0.14),
-                    Brushes.White,
+                    System.Windows.Media.Brushes.White,
                     dpi);
                 dc.DrawText(ft, new System.Windows.Point(cx - ft.Width / 2.0, cy - ft.Height / 2.0));
             }
         }
 
-        private (Color Primary, Color Secondary) ResolvePalette()
+        private (System.Windows.Media.Color Primary, System.Windows.Media.Color Secondary) ResolvePalette()
         {
             if (VisualState == AssistantVisualState.Error)
             {
-                return (Color.FromRgb(239, 68, 68), Color.FromRgb(252, 165, 165));
+                return (System.Windows.Media.Color.FromRgb(239, 68, 68), System.Windows.Media.Color.FromRgb(252, 165, 165));
             }
             return ThemePreset switch
             {
-                VisualizerThemePreset.OrangeHolographic => (Color.FromRgb(255, 115, 22), Color.FromRgb(255, 194, 92)),
-                VisualizerThemePreset.CyanPulse => (Color.FromRgb(14, 165, 233), Color.FromRgb(103, 232, 249)),
-                VisualizerThemePreset.EmeraldCore => (Color.FromRgb(16, 185, 129), Color.FromRgb(110, 231, 183)),
-                _ => (Color.FromRgb(168, 85, 247), Color.FromRgb(216, 180, 254))
+                VisualizerThemePreset.OrangeHolographic => (System.Windows.Media.Color.FromRgb(255, 115, 22), System.Windows.Media.Color.FromRgb(255, 194, 92)),
+                VisualizerThemePreset.CyanPulse => (System.Windows.Media.Color.FromRgb(14, 165, 233), System.Windows.Media.Color.FromRgb(103, 232, 249)),
+                VisualizerThemePreset.EmeraldCore => (System.Windows.Media.Color.FromRgb(16, 185, 129), System.Windows.Media.Color.FromRgb(110, 231, 183)),
+                _ => (System.Windows.Media.Color.FromRgb(168, 85, 247), System.Windows.Media.Color.FromRgb(216, 180, 254))
             };
         }
 
@@ -192,7 +192,7 @@ namespace SwiftCompanion.Controls
             System.Windows.Point center,
             double radius,
             double thickness,
-            Color color,
+            System.Windows.Media.Color color,
             byte alpha,
             double startDeg,
             double sweepDeg)
@@ -223,7 +223,7 @@ namespace SwiftCompanion.Controls
             }
             geo.Freeze();
 
-            var pen = new Pen(new SolidColorBrush(Color.FromArgb(alpha, color.R, color.G, color.B)), thickness)
+            var pen = new System.Windows.Media.Pen(new SolidColorBrush(System.Windows.Media.Color.FromArgb(alpha, color.R, color.G, color.B)), thickness)
             {
                 StartLineCap = PenLineCap.Round,
                 EndLineCap = PenLineCap.Round

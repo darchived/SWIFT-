@@ -165,7 +165,7 @@ namespace SwiftCompanion.Services
                             aliasName = _config.AliasName,
                             platform = "windows",
                             osVersion = $"Windows {Environment.OSVersion.Version}",
-                            appVersion = "3.3.0",
+                            appVersion = "3.4.0",
                             lanPort = BoundPort,
                             pairedPhones = _multiPhone?.GetPhonesSnapshot().Count ?? 0,
                             steamDetected = WindowsSystemController.IsSteamInstalled()
@@ -227,7 +227,7 @@ namespace SwiftCompanion.Services
                             aliasName = _config.AliasName,
                             platform = "windows",
                             osVersion = $"Windows {Environment.OSVersion.Version}",
-                            appVersion = "3.3.0",
+                            appVersion = "3.4.0",
                             steamDetected = WindowsSystemController.IsSteamInstalled()
                         });
                         return;
